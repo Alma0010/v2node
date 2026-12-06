@@ -45,8 +45,8 @@ func main() {
 }
 GO
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o "$fixture_dir/asset-check" "$fixture_dir/assets.go"
-    curl -fL --retry 2 https://github.com/Alma0010/v2node/releases/download/v0.4.8/v2node-linux-64.zip -o "$fixture_dir/release.zip"
-    echo "d297f0ece9e164a39a518d4fe23f4332c4374c0ea1d55388a827a6f23ce05a41  $fixture_dir/release.zip" | sha256sum -c -
+    curl -fL --retry 2 https://github.com/Alma0010/v2node/releases/download/v0.4.10/v2node-linux-64.zip -o "$fixture_dir/release.zip"
+    echo "1a24581bed4cb53bae358767444949ae15747cee86ddca78c645b15d80d7d386  $fixture_dir/release.zip" | sha256sum -c -
     mkdir "$fixture_dir/release"
     unzip -q "$fixture_dir/release.zip" v2node geoip.dat geosite.dat -d "$fixture_dir/release"
     docker run --rm --init \
