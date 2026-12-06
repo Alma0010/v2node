@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 
 	"github.com/vmihailenco/msgpack/v5"
@@ -28,12 +28,18 @@ type UserListBody struct {
 	Users []UserInfo `json:"users" msgpack:"users"`
 }
 
+// A nil update means the panel returned 304. An update can contain zero users.
+type UserListUpdate struct {
+	Users []UserInfo
+	etag  string
+}
+
 type AliveMap struct {
 	Alive map[int]int `json:"alive"`
 }
 
 // GetUserList will pull user from v2board
-func (c *Client) GetUserList(ctx context.Context) ([]UserInfo, error) {
+func (c *Client) GetUserList(ctx context.Context) (*UserListUpdate, error) {
 	const path = "/api/v1/server/UniProxy/user"
 	r, err := c.client.R().
 		SetContext(ctx).
@@ -50,7 +56,13 @@ func (c *Client) GetUserList(ctx context.Context) ([]UserInfo, error) {
 	defer r.RawResponse.Body.Close()
 
 	if r.StatusCode() == 304 {
+		if c.userEtag == "" {
+			return nil, fmt.Errorf("received 304 without an applied user list")
+		}
 		return nil, nil
+	}
+	if r.StatusCode() != 200 {
+		return nil, fmt.Errorf("fetch user list: panel returned HTTP %d", r.StatusCode())
 	}
 	userlist := &UserListBody{}
 	if strings.Contains(r.Header().Get("Content-Type"), "application/x-msgpack") {
@@ -58,38 +70,39 @@ func (c *Client) GetUserList(ctx context.Context) ([]UserInfo, error) {
 		if err := decoder.Decode(userlist); err != nil {
 			return nil, fmt.Errorf("decode user list error: %w", err)
 		}
-	} else {
-		dec := jsontext.NewDecoder(r.RawResponse.Body)
-		for {
-			tok, err := dec.ReadToken()
-			if err != nil {
-				return nil, fmt.Errorf("decode user list error: %w", err)
+		var extra any
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			if err == nil {
+				return nil, fmt.Errorf("decode user list error: extra MessagePack value")
 			}
-			if tok.Kind() == '"' && tok.String() == "users" {
-				break
-			}
+			return nil, fmt.Errorf("decode user list error: trailing MessagePack data: %w", err)
 		}
-		tok, err := dec.ReadToken()
-		if err != nil {
+	} else {
+		if err := json.UnmarshalRead(r.RawResponse.Body, userlist); err != nil {
 			return nil, fmt.Errorf("decode user list error: %w", err)
 		}
-		if tok.Kind() != '[' {
-			return nil, fmt.Errorf(`decode user list error: expected "users" array`)
-		}
-		for dec.PeekKind() != ']' {
-			val, err := dec.ReadValue()
-			if err != nil {
-				return nil, fmt.Errorf("decode user list error: read user object: %w", err)
-			}
-			var u UserInfo
-			if err := json.Unmarshal(val, &u); err != nil {
-				return nil, fmt.Errorf("decode user list error: unmarshal user error: %w", err)
-			}
-			userlist.Users = append(userlist.Users, u)
-		}
 	}
-	c.userEtag = r.Header().Get("ETag")
-	return userlist.Users, nil
+	if userlist.Users == nil {
+		return nil, fmt.Errorf(`decode user list error: missing or null "users" array`)
+	}
+	seen := make(map[string]struct{}, len(userlist.Users))
+	for _, user := range userlist.Users {
+		if user.Uuid == "" {
+			return nil, fmt.Errorf("decode user list error: empty user UUID")
+		}
+		if _, exists := seen[user.Uuid]; exists {
+			return nil, fmt.Errorf("decode user list error: duplicate user UUID")
+		}
+		seen[user.Uuid] = struct{}{}
+	}
+	return &UserListUpdate{Users: userlist.Users, etag: r.Header().Get("ETag")}, nil
+}
+
+// CommitUserList acknowledges a snapshot only after it has been applied.
+func (c *Client) CommitUserList(update *UserListUpdate) {
+	if update != nil {
+		c.userEtag = update.etag
+	}
 }
 
 // GetUserAlive will fetch the alive_ip count for users

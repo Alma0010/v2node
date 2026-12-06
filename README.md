@@ -65,16 +65,24 @@ v2node update && v2node update_shell
 | --- | --- |
 | 使用反代更新 | `v2node update --proxy && v2node update_shell --proxy` |
 | 使用直連更新 | `v2node update --direct && v2node update_shell --direct` |
-| 更新至指定版本 | `v2node update v0.4.10 --proxy && v2node update_shell --proxy` |
+| 更新至指定版本 | `v2node update v0.4.11 --proxy && v2node update_shell --proxy` |
 | 只更新管理腳本 | `v2node update_shell` |
 
 版本號請使用本倉庫 [Releases](https://github.com/Alma0010/v2node/releases) 中實際存在的版本。若需要重新安裝指定版本，使用上方下載的目前安裝腳本：
 
 ```bash
-bash /tmp/v2node-install.sh v0.4.10 --proxy && v2node update_shell --proxy
+bash /tmp/v2node-install.sh v0.4.11 --proxy && v2node update_shell --proxy
 ```
 
 安裝時，管理腳本會先從對應的 Release 標籤下載，並自動修復舊版更新問題；`update_shell` 再同步 `main` 的維護修正。v0.4.9 已包含 Alpine／OpenRC 與 GeoIP／Geosite 安裝修正；從 v0.4.8 重新安裝時，請使用本文開頭的目前安裝腳本。
+
+### v0.4.11 更新
+
+- 使用者同步區分空清單與未變更，套用成功後才確認 ETag；部分變更失敗時會繼續重試。
+- 上報前先把流量保存為本機批次，支援相容面板的批次去重；收到回覆前斷線或重啟後會重送同一批次。
+- 舊面板繼續使用原有接口。若回覆結果不明，相關批次會保留供核對，不會自動重送。
+- 併發統計、設備數更新和正常停止時的流量保存已加強。
+- 修復 Xray 一般 TLS 憑證熱更新與連線同時讀取時的競態問題。
 
 ### v0.4.10 更新
 
@@ -121,8 +129,31 @@ bash /tmp/v2node-install.sh v0.4.10 --proxy && v2node update_shell --proxy
 | `/etc/v2node/geoip.dat`、`geosite.dat` | 保留給既有明確指定的資料檔路徑 |
 | `/etc/v2node/download-proxy` | 保存的下載線路 |
 | `/var/log/v2node.log` | 新版 OpenRC 啟動檔捕捉的標準輸出與錯誤 |
+| `/var/lib/v2node/traffic` | Linux 待報流量批次；更新及卸載時保留 |
 
 ## 功能說明
+
+### 可靠流量上報
+
+節點先將流量批次寫入磁碟，再向面板上報。支援批次協議的面板會以批次 ID 去重；斷線或回覆遺失時，節點可安全重送相同批次。面板需先安裝相應的資料庫表和處理服務，否則不會啟用此協議。
+
+對舊面板，節點仍使用舊接口，但不自動重送結果不明的請求。這類檔案以 `.unconfirmed.json` 結尾，日誌會顯示所在目錄；請先對照面板入帳紀錄，再決定是否補報。不要直接刪除或重送未核對的批次。
+
+核對舊面板的待處理批次時，先停止節點服務，再使用實際節點 ID 執行：
+
+```bash
+/usr/local/v2node/v2node traffic list --node 12
+# 已確認面板已入帳：
+/usr/local/v2node/v2node traffic resolve --node 12 --batch 批次ID --decision applied --confirm
+# 已確認面板沒有入帳，才使用 retry：
+/usr/local/v2node/v2node traffic resolve --node 12 --batch 批次ID --decision retry --confirm
+```
+
+處理後重新啟動節點。若不同面板使用相同節點 ID，加上 `--api-host` 指定配置中的面板網址；自訂配置路徑可用 `-c` 指定。列表包含使用者 ID 和流量，請在可信環境查看。
+
+Linux 預設目錄為 `/var/lib/v2node/traffic`。可在對應 `Nodes` 項目設定 `"TrafficCacheDir": "/path/to/traffic"`；目錄須可寫入並保留於重啟後。自訂目錄也應避開卸載時會刪除的 `/etc/v2node`。批次按面板網址及節點 ID 分開，變更網址或 ID 前應先檢查舊目錄是否還有待報資料。檔案包含使用者 ID 和流量，請限制存取及妥善備份。
+
+正常停止時會保存尚未上報的計數；突然斷電或強制終止時，最後一次落盤之後仍在記憶體的流量可能遺失。磁碟滿或無法寫入時，節點會記錄錯誤並保留記憶體計數，需盡快修復磁碟問題。
 
 ### AnyTLS 內建 404
 

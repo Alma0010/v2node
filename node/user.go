@@ -2,33 +2,35 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
+	"github.com/wyx2685/v2node/common/trafficjournal"
 )
 
 func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
+	c.trafficMu.Lock()
+	defer c.trafficMu.Unlock()
+	if c.trafficStopped {
+		return nil
+	}
 	var reportmin = 0
 	var devicemin = 0
 	if c.info.Common.BaseConfig != nil {
 		reportmin = c.info.Common.BaseConfig.NodeReportMinTraffic
 		devicemin = c.info.Common.BaseConfig.DeviceOnlineMinTraffic
 	}
-	userTraffic, _ := c.server.GetUserTrafficSlice(c.tag, reportmin)
-	if len(userTraffic) > 0 {
-		err = c.apiClient.ReportUserTraffic(ctx, userTraffic)
-		if err != nil {
-			log.WithFields(log.Fields{
-				"tag": c.tag,
-				"err": err,
-			}).Info("Report user traffic failed")
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return err
-			}
-		} else {
-			log.WithField("tag", c.tag).Infof("Report %d users traffic", len(userTraffic))
-			//log.WithField("tag", c.tag).Debugf("User traffic: %+v", userTraffic)
+	userTraffic, err := c.collectTraffic(reportmin)
+	if err != nil {
+		log.WithFields(log.Fields{"tag": c.tag, "err": err}).Error("Save user traffic failed")
+	}
+	if err := c.sendTraffic(ctx); err != nil {
+		log.WithFields(log.Fields{"tag": c.tag, "err": err}).Warn("Report user traffic failed")
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
 		}
 	}
 
@@ -74,6 +76,73 @@ func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
 	return nil
 }
 
+func (c *Controller) collectTraffic(minTraffic int) ([]panel.UserTraffic, error) {
+	if c.trafficJournal == nil {
+		return nil, errors.New("traffic journal is not open")
+	}
+	return c.server.CollectUserTraffic(c.tag, minTraffic, func(traffic []panel.UserTraffic) error {
+		if len(traffic) > 50000 {
+			return errors.New("traffic snapshot exceeds 50000 users")
+		}
+		data := make(map[int][2]int64, len(traffic))
+		for _, row := range traffic {
+			data[row.UID] = [2]int64{row.Upload, row.Download}
+		}
+		body, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		_, err = c.trafficJournal.Store(body)
+		if errors.Is(err, trafficjournal.ErrVisible) {
+			log.WithFields(log.Fields{"tag": c.tag, "err": err}).Error("Traffic journal directory sync failed")
+			return nil
+		}
+		return err
+	})
+}
+
+func (c *Controller) sendTraffic(ctx context.Context) error {
+	first, err := c.trafficJournal.Next()
+	if err != nil || first == nil {
+		return err
+	}
+	reliable, err := c.apiClient.TrafficBatchSupported(ctx)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < 32; i++ {
+		batch := first
+		if i > 0 {
+			batch, err = c.trafficJournal.Next()
+			if err != nil || batch == nil {
+				return err
+			}
+		}
+		if batch.Reliable && !reliable {
+			return errors.New("panel no longer supports a previously attempted reliable traffic batch")
+		}
+		if reliable {
+			if err := c.trafficJournal.StageReliable(batch); err != nil {
+				return err
+			}
+			if err := c.apiClient.ReportTrafficBatch(ctx, batch.ID, batch.Body); err != nil {
+				return err
+			}
+		} else {
+			if err := c.trafficJournal.StageLegacy(batch); err != nil {
+				return err
+			}
+			if err := c.apiClient.ReportLegacyTraffic(ctx, batch.Body); err != nil {
+				return fmt.Errorf("legacy batch %s requires reconciliation in %s: %w", batch.ID, c.trafficJournal.Dir(), err)
+			}
+		}
+		if err := c.trafficJournal.Remove(batch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func compareUserList(old, new []panel.UserInfo) (deleted, added, modified []panel.UserInfo) {
 	oldMap := make(map[string]panel.UserInfo, len(old))
 	for _, u := range old {
@@ -84,7 +153,10 @@ func compareUserList(old, new []panel.UserInfo) (deleted, added, modified []pane
 		if o, ok := oldMap[u.Uuid]; !ok {
 			added = append(added, u)
 		} else {
-			if o.SpeedLimit != u.SpeedLimit || o.DeviceLimit != u.DeviceLimit {
+			if o.Id != u.Id {
+				deleted = append(deleted, o)
+				added = append(added, u)
+			} else if o.SpeedLimit != u.SpeedLimit || o.DeviceLimit != u.DeviceLimit {
 				modified = append(modified, u)
 			}
 			delete(oldMap, u.Uuid)
@@ -96,4 +168,18 @@ func compareUserList(old, new []panel.UserInfo) (deleted, added, modified []pane
 	}
 
 	return deleted, added, modified
+}
+
+func withoutUsers(users, removed []panel.UserInfo) []panel.UserInfo {
+	removedUUIDs := make(map[string]struct{}, len(removed))
+	for _, user := range removed {
+		removedUUIDs[user.Uuid] = struct{}{}
+	}
+	remaining := make([]panel.UserInfo, 0, len(users))
+	for _, user := range users {
+		if _, removed := removedUUIDs[user.Uuid]; !removed {
+			remaining = append(remaining, user)
+		}
+	}
+	return remaining
 }

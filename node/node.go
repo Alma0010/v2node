@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	log "github.com/sirupsen/logrus"
@@ -39,6 +40,11 @@ func (n *Node) Start(nodes []conf.NodeConfig, core *core.V2Core) error {
 	for i, node := range nodes {
 		err := n.controllers[i].Start(core)
 		if err != nil {
+			for j := i - 1; j >= 0; j-- {
+				if closeErr := n.controllers[j].Close(); closeErr != nil {
+					log.Errorf("close started controller failed: %v", closeErr)
+				}
+			}
 			return fmt.Errorf("start node controller [%s-%d] error: %s",
 				node.APIHost,
 				node.NodeID,
@@ -49,13 +55,13 @@ func (n *Node) Start(nodes []conf.NodeConfig, core *core.V2Core) error {
 }
 
 func (n *Node) Close() error {
-	var err error
+	var errs []error
 	for _, c := range n.controllers {
-		if err = c.Close(); err != nil {
+		if err := c.Close(); err != nil {
 			log.Errorf("close controller failed: %v", err)
-			return err
+			errs = append(errs, err)
 		}
 	}
 	n.controllers = nil
-	return nil
+	return errors.Join(errs...)
 }

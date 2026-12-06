@@ -49,6 +49,11 @@ func (c *Controller) startTasks(node *panel.NodeInfo) {
 }
 
 func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+	if c.closed {
+		return nil
+	}
 	// get node info
 	newN, err := c.apiClient.GetNodeInfo(ctx)
 	if err != nil {
@@ -77,7 +82,7 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 	log.WithField("tag", c.tag).Debug("Node info no change")
 
 	// get user info
-	newU, err := c.apiClient.GetUserList(ctx)
+	update, err := c.apiClient.GetUserList(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
@@ -103,17 +108,21 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 
 	// update alive list
 	if newA != nil {
-		c.limiter.AliveList = newA
+		c.limiter.SetAliveList(newA)
 	}
 	// node no changed, check users
-	if len(newU) == 0 {
+	if update == nil {
 		log.WithField("tag", c.tag).Debug("User list no change")
 		return nil
 	}
+	newU := update.Users
 	deleted, added, modified := compareUserList(c.userList, newU)
 	if len(deleted) > 0 {
-		// have deleted users
-		err = c.server.DelUsers(deleted, c.tag, c.info)
+		count, err := c.server.DelUsers(deleted, c.tag, c.info)
+		if count > 0 {
+			c.limiter.UpdateUser(c.tag, nil, deleted[:count], nil)
+			c.userList = withoutUsers(c.userList, deleted[:count])
+		}
 		if err != nil {
 			log.WithFields(log.Fields{
 				"tag": c.tag,
@@ -124,11 +133,15 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 	}
 	if len(added) > 0 {
 		// have added users
-		_, err = c.server.AddUsers(&vCore.AddUsersParams{
+		count, err := c.server.AddUsers(&vCore.AddUsersParams{
 			Tag:      c.tag,
 			NodeInfo: c.info,
 			Users:    added,
 		})
+		if count > 0 {
+			c.limiter.UpdateUser(c.tag, added[:count], nil, nil)
+			c.userList = append(c.userList, added[:count]...)
+		}
 		if err != nil {
 			log.WithFields(log.Fields{
 				"tag": c.tag,
@@ -137,11 +150,11 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 			return nil
 		}
 	}
-	if len(added) > 0 || len(deleted) > 0 || len(modified) > 0 {
-		// update Limiter
-		c.limiter.UpdateUser(c.tag, added, deleted, modified)
+	if len(modified) > 0 {
+		c.limiter.UpdateUser(c.tag, nil, nil, modified)
 	}
 	c.userList = newU
+	c.apiClient.CommitUserList(update)
 	log.WithField("tag", c.tag).Infof("%d user deleted, %d user added, %d user modified", len(deleted), len(added), len(modified))
 	return nil
 }

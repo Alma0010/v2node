@@ -3,6 +3,8 @@ package conf
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 
 	"github.com/spf13/viper"
 )
@@ -30,6 +32,7 @@ type NodeConfig struct {
 	RetryCount           *int   `mapstructure:"RetryCount"`
 	AnyTLSRejectHTTP     *bool  `mapstructure:"AnyTLSRejectHTTP"`
 	AnyTLSMaxPendingAuth uint32 `mapstructure:"AnyTLSMaxPendingAuth"`
+	TrafficCacheDir      string `mapstructure:"TrafficCacheDir"`
 }
 
 func New() *Conf {
@@ -59,6 +62,17 @@ func (p *Conf) LoadFromPath(filePath string) error {
 	for i := range p.NodeConfigs {
 		if p.NodeConfigs[i].RetryCount == nil {
 			p.NodeConfigs[i].RetryCount = intPtr(DefaultNodeRetryCount)
+		}
+		if p.NodeConfigs[i].TrafficCacheDir == "" {
+			if runtime.GOOS == "linux" {
+				p.NodeConfigs[i].TrafficCacheDir = "/var/lib/v2node/traffic"
+			} else {
+				base, err := os.UserCacheDir()
+				if err != nil {
+					return fmt.Errorf("traffic cache directory: %w", err)
+				}
+				p.NodeConfigs[i].TrafficCacheDir = filepath.Join(base, "v2node", "traffic")
+			}
 		}
 	}
 	return nil

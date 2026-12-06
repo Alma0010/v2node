@@ -2,12 +2,15 @@ package node
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
 	"github.com/wyx2685/v2node/common/task"
+	"github.com/wyx2685/v2node/common/trafficjournal"
 	"github.com/wyx2685/v2node/conf"
 	"github.com/wyx2685/v2node/core"
 	"github.com/wyx2685/v2node/limiter"
@@ -25,6 +28,11 @@ type Controller struct {
 	nodeInfoMonitorPeriodic *task.Task
 	userReportPeriodic      *task.Task
 	renewCertPeriodic       *task.Task
+	trafficMu               sync.Mutex
+	trafficJournal          *trafficjournal.Journal
+	trafficStopped          bool
+	syncMu                  sync.Mutex
+	closed                  bool
 }
 
 // NewController return a Node controller with default parameters.
@@ -38,7 +46,7 @@ func NewController(api *panel.Client, conf *conf.NodeConfig, info *panel.NodeInf
 }
 
 // Start implement the Start() function of the service interface
-func (c *Controller) Start(x *core.V2Core) error {
+func (c *Controller) Start(x *core.V2Core) (startErr error) {
 	// Init Core
 	c.server = x
 	var err error
@@ -52,18 +60,40 @@ func (c *Controller) Start(x *core.V2Core) error {
 		node = c.info
 	}
 	// Update user
-	c.userList, err = c.apiClient.GetUserList(context.Background())
+	userUpdate, err := c.apiClient.GetUserList(context.Background())
 	if err != nil {
 		return fmt.Errorf("get user list error: %s", err)
 	}
-	if len(c.userList) == 0 {
-		return errors.New("add users error: not have any user")
+	if userUpdate == nil {
+		return fmt.Errorf("get user list error: no initial user snapshot")
 	}
+	c.userList = userUpdate.Users
 	c.aliveMap, err = c.apiClient.GetUserAlive(context.Background())
 	if err != nil {
 		return fmt.Errorf("failed to get user alive list: %s", err)
 	}
 	c.tag = node.Tag
+	cacheDir := c.conf.TrafficCacheDir
+	if cacheDir == "" {
+		cacheDir, err = os.UserCacheDir()
+		if err != nil {
+			return fmt.Errorf("traffic cache directory: %w", err)
+		}
+		cacheDir = filepath.Join(cacheDir, "v2node", "traffic")
+	}
+	c.trafficJournal, err = trafficjournal.Open(cacheDir, c.conf.APIHost, c.conf.NodeID)
+	if err != nil {
+		return fmt.Errorf("open traffic journal: %w", err)
+	}
+	defer func() {
+		if startErr != nil {
+			_ = c.trafficJournal.Close()
+			c.trafficJournal = nil
+		}
+	}()
+	if count, err := c.trafficJournal.Unconfirmed(); err == nil && count > 0 {
+		log.WithField("tag", c.tag).Warnf("%d legacy traffic batches need reconciliation in %s", count, c.trafficJournal.Dir())
+	}
 
 	// add limiter
 	l := limiter.AddLimiter(c.info.Type, c.tag, c.userList, c.aliveMap)
@@ -87,6 +117,7 @@ func (c *Controller) Start(x *core.V2Core) error {
 	if err != nil {
 		return fmt.Errorf("add users error: %s", err)
 	}
+	c.apiClient.CommitUserList(userUpdate)
 	log.WithField("tag", c.tag).Infof("Added %d new users", added)
 	c.info = node
 	c.startTasks(node)
@@ -95,7 +126,6 @@ func (c *Controller) Start(x *core.V2Core) error {
 
 // Close implement the Close() function of the service interface
 func (c *Controller) Close() error {
-	limiter.DeleteLimiter(c.tag)
 	if c.nodeInfoMonitorPeriodic != nil {
 		c.nodeInfoMonitorPeriodic.Close()
 	}
@@ -105,9 +135,34 @@ func (c *Controller) Close() error {
 	if c.renewCertPeriodic != nil {
 		c.renewCertPeriodic.Close()
 	}
-	err := c.server.DelNode(c.tag)
-	if err != nil {
-		return fmt.Errorf("del node error: %s", err)
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	c.trafficMu.Lock()
+	defer c.trafficMu.Unlock()
+	c.trafficStopped = true
+	if len(c.userList) > 0 {
+		if _, err := c.server.DelUsers(c.userList, c.tag, c.info); err != nil {
+			log.WithFields(log.Fields{"tag": c.tag, "err": err}).Warn("Close node users failed")
+		}
+	}
+	nodeErr := c.server.DelNode(c.tag)
+	var saveErr error
+	if c.trafficJournal != nil {
+		_, saveErr = c.collectTraffic(0)
+		if err := c.trafficJournal.Close(); err != nil && saveErr == nil {
+			saveErr = err
+		}
+	}
+	limiter.DeleteLimiter(c.tag)
+	if nodeErr != nil {
+		return fmt.Errorf("del node error: %s", nodeErr)
+	}
+	if saveErr != nil {
+		return fmt.Errorf("save node traffic during shutdown: %w", saveErr)
 	}
 	return nil
 }

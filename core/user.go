@@ -42,10 +42,10 @@ func (v *V2Core) GetUserManager(tag string) (proxy.UserManager, error) {
 	return userManager, nil
 }
 
-func (vc *V2Core) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeInfo) error {
+func (vc *V2Core) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeInfo) (deleted int, err error) {
 	userManager, err := vc.GetUserManager(tag)
 	if err != nil {
-		return fmt.Errorf("get user manager error: %s", err)
+		return 0, fmt.Errorf("get user manager error: %s", err)
 	}
 	var user string
 	vc.users.mapLock.Lock()
@@ -56,62 +56,107 @@ func (vc *V2Core) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeInfo
 		err = userManager.RemoveUser(ctx, user)
 		cancel()
 		if err != nil {
-			return err
+			return deleted, err
 		}
 		delete(vc.users.uidMap, user)
+		vc.users.retiredUID[user] = users[i].Id
 		if v, ok := vc.dispatcher.Counter.Load(tag); ok {
 			tc := v.(*counter.TrafficCounter)
-			tc.Delete(user)
+			if saved, ok := tc.Counters.LoadAndDelete(user); ok {
+				vc.retired[tag] = append(vc.retired[tag], retiredTraffic{uid: users[i].Id, counter: saved.(*counter.TrafficStorage)})
+			}
 		}
 		if v, ok := vc.dispatcher.LinkManagers.Load(user); ok {
 			lm := v.(*dispatcher.LinkManager)
 			lm.CloseAll()
-			vc.dispatcher.LinkManagers.Delete(user)
 		}
+		deleted++
 	}
-	return nil
+	return deleted, nil
 }
 
 func (vc *V2Core) GetUserTrafficSlice(tag string, mintraffic int) ([]panel.UserTraffic, error) {
-	trafficSlice := make([]panel.UserTraffic, 0)
+	return vc.CollectUserTraffic(tag, mintraffic, nil)
+}
+
+// CollectUserTraffic acknowledges counters only after persist succeeds.
+func (vc *V2Core) CollectUserTraffic(tag string, mintraffic int, persist func([]panel.UserTraffic) error) ([]panel.UserTraffic, error) {
+	type snapshot struct {
+		uid      int
+		counter  *counter.TrafficStorage
+		up, down int64
+	}
+	vc.trafficMu.Lock()
+	defer vc.trafficMu.Unlock()
+	var snapshots []snapshot
+	totals := make(map[int]panel.UserTraffic)
+	retiredUIDs := make(map[int]struct{})
+	add := func(uid int, c *counter.TrafficStorage, retired bool) {
+		if uid <= 0 {
+			return
+		}
+		up, down := c.UpCounter.Load(), c.DownCounter.Load()
+		if up == 0 && down == 0 {
+			return
+		}
+		snapshots = append(snapshots, snapshot{uid: uid, counter: c, up: up, down: down})
+		total := totals[uid]
+		total.UID = uid
+		total.Upload += up
+		total.Download += down
+		totals[uid] = total
+		if retired {
+			retiredUIDs[uid] = struct{}{}
+		}
+	}
 	vc.users.mapLock.RLock()
-	defer vc.users.mapLock.RUnlock()
 	if v, ok := vc.dispatcher.Counter.Load(tag); ok {
 		c := v.(*counter.TrafficCounter)
 		c.Counters.Range(func(key, value interface{}) bool {
 			email := key.(string)
-			traffic := value.(*counter.TrafficStorage)
-			up := traffic.UpCounter.Load()
-			down := traffic.DownCounter.Load()
-			if up+down > int64(mintraffic*1000) {
-				traffic.UpCounter.Store(0)
-				traffic.DownCounter.Store(0)
-				if vc.users.uidMap[email] == 0 {
-					c.Delete(email)
-					return true
-				}
-				trafficSlice = append(trafficSlice, panel.UserTraffic{
-					UID:      vc.users.uidMap[email],
-					Upload:   up,
-					Download: down,
-				})
+			uid := vc.users.uidMap[email]
+			retired := false
+			if uid == 0 {
+				uid = vc.users.retiredUID[email]
+				retired = true
 			}
+			add(uid, value.(*counter.TrafficStorage), retired)
 			return true
 		})
-		if len(trafficSlice) == 0 {
-			return nil, nil
-		}
-		return trafficSlice, nil
 	}
-	return nil, nil
+	for _, retired := range vc.retired[tag] {
+		add(retired.uid, retired.counter, true)
+	}
+	vc.users.mapLock.RUnlock()
+	trafficSlice := make([]panel.UserTraffic, 0, len(totals))
+	selected := make(map[int]struct{}, len(totals))
+	for uid, total := range totals {
+		_, retired := retiredUIDs[uid]
+		if retired || total.Upload+total.Download > int64(mintraffic)*1000 {
+			trafficSlice = append(trafficSlice, total)
+			selected[uid] = struct{}{}
+		}
+	}
+	if len(trafficSlice) == 0 {
+		return nil, nil
+	}
+	if persist != nil {
+		if err := persist(trafficSlice); err != nil {
+			return nil, err
+		}
+	}
+	for _, item := range snapshots {
+		if _, ok := selected[item.uid]; ok {
+			item.counter.UpCounter.Add(-item.up)
+			item.counter.DownCounter.Add(-item.down)
+		}
+	}
+	return trafficSlice, nil
 }
 
 func (v *V2Core) AddUsers(p *AddUsersParams) (added int, err error) {
 	v.users.mapLock.Lock()
 	defer v.users.mapLock.Unlock()
-	for i := range p.Users {
-		v.users.uidMap[format.UserTag(p.Tag, p.Users[i].Uuid)] = p.Users[i].Id
-	}
 	var users []*protocol.User
 	switch p.NodeInfo.Type {
 	case "vmess":
@@ -138,19 +183,34 @@ func (v *V2Core) AddUsers(p *AddUsersParams) (added int, err error) {
 	if err != nil {
 		return 0, fmt.Errorf("get user manager error: %s", err)
 	}
-	for _, u := range users {
+	for i, u := range users {
 		mUser, err := u.ToMemoryUser()
 		if err != nil {
-			return 0, err
+			return added, err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		err = man.AddUser(ctx, mUser)
 		cancel()
 		if err != nil {
-			return 0, err
+			return added, err
 		}
+		user := format.UserTag(p.Tag, p.Users[i].Uuid)
+		if existing, ok := v.dispatcher.LinkManagers.Load(user); ok && existing.(*dispatcher.LinkManager).IsClosed() {
+			v.dispatcher.LinkManagers.CompareAndDelete(user, existing)
+		}
+		if previousUID, ok := v.users.retiredUID[user]; ok {
+			if loaded, ok := v.dispatcher.Counter.Load(p.Tag); ok {
+				tc := loaded.(*counter.TrafficCounter)
+				if saved, ok := tc.Counters.LoadAndDelete(user); ok {
+					v.retired[p.Tag] = append(v.retired[p.Tag], retiredTraffic{uid: previousUID, counter: saved.(*counter.TrafficStorage)})
+				}
+			}
+			delete(v.users.retiredUID, user)
+		}
+		v.users.uidMap[user] = p.Users[i].Id
+		added++
 	}
-	return len(users), nil
+	return added, nil
 }
 
 func buildVmessUsers(tag string, userInfo []panel.UserInfo) (users []*protocol.User) {

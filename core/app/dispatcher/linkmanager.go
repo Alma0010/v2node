@@ -27,12 +27,20 @@ type LinkManager struct {
 	closed bool
 }
 
-func (m *LinkManager) AddLink(writer *ManagedWriter, reader buf.Reader) {
+func (m *LinkManager) AddLink(writer *ManagedWriter, reader buf.Reader) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.closed {
-		m.links[writer] = reader
+	if m.closed {
+		return false
 	}
+	m.links[writer] = reader
+	return true
+}
+
+func (m *LinkManager) IsClosed() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.closed
 }
 
 func (m *LinkManager) RemoveWriter(writer *ManagedWriter) {

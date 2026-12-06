@@ -5,6 +5,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
+	"github.com/wyx2685/v2node/common/counter"
 	"github.com/wyx2685/v2node/conf"
 	"github.com/wyx2685/v2node/core/app/dispatcher"
 	_ "github.com/wyx2685/v2node/core/distro/all"
@@ -34,19 +35,29 @@ type V2Core struct {
 	ihm        inbound.Manager
 	ohm        outbound.Manager
 	dispatcher *dispatcher.DefaultDispatcher
+	trafficMu  sync.Mutex
+	retired    map[string][]retiredTraffic
 }
 
 type UserMap struct {
-	uidMap  map[string]int
-	mapLock sync.RWMutex
+	uidMap     map[string]int
+	retiredUID map[string]int
+	mapLock    sync.RWMutex
+}
+
+type retiredTraffic struct {
+	uid     int
+	counter *counter.TrafficStorage
 }
 
 func New(config *conf.Conf) *V2Core {
 	core := &V2Core{
 		Config: config,
 		users: &UserMap{
-			uidMap: make(map[string]int),
+			uidMap:     make(map[string]int),
+			retiredUID: make(map[string]int),
 		},
+		retired: make(map[string][]retiredTraffic),
 	}
 	return core
 }

@@ -16,6 +16,7 @@ import (
 
 type Client struct {
 	client               *resty.Client
+	trafficClient        *resty.Client
 	APIHost              string
 	Token                string
 	NodeId               int
@@ -56,8 +57,24 @@ func New(c *conf.NodeConfig) (*Client, error) {
 		"node_id":   strconv.Itoa(c.NodeID),
 		"token":     c.Key,
 	})
+	trafficClient := resty.New()
+	trafficClient.SetBaseURL(c.APIHost)
+	trafficClient.SetHeader("User-Agent", fmt.Sprintf("v2node go-resty/%s (https://github.com/go-resty/resty)", resty.Version))
+	trafficClient.SetQueryParams(map[string]string{
+		"node_type": "v2node",
+		"node_id":   strconv.Itoa(c.NodeID),
+		"token":     c.Key,
+	})
+	trafficClient.SetRetryCount(0)
+	trafficClient.SetRedirectPolicy(resty.NoRedirectPolicy())
+	if c.Timeout > 0 {
+		trafficClient.SetTimeout(time.Duration(c.Timeout) * time.Second)
+	} else {
+		trafficClient.SetTimeout(time.Duration(conf.DefaultNodeTimeout) * time.Second)
+	}
 	return &Client{
 		client:               client,
+		trafficClient:        trafficClient,
 		Token:                c.Key,
 		APIHost:              c.APIHost,
 		NodeId:               c.NodeID,

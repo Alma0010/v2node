@@ -241,6 +241,9 @@ uninstall() {
     rm /usr/local/v2node/ -rf
 
     echo ""
+    if [[ -d /var/lib/v2node/traffic ]]; then
+        echo "待核對的流量日誌保留在 /var/lib/v2node/traffic，請確認入帳狀態後再處理。"
+    fi
     echo -e "卸载成功，如果你想删除此脚本，则退出脚本后运行 ${green}rm /usr/bin/v2node -f${plain} 进行删除"
     echo ""
 
