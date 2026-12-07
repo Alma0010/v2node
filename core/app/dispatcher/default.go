@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wyx2685/v2node/common/counter"
+	"github.com/wyx2685/v2node/common/probeaudit"
 	"github.com/wyx2685/v2node/common/rate"
 	"github.com/wyx2685/v2node/limiter"
 
@@ -28,6 +29,8 @@ import (
 	routing_session "github.com/xtls/xray-core/features/routing/session"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/transport/internet/stat"
+	xtls "github.com/xtls/xray-core/transport/internet/tls"
 	"github.com/xtls/xray-core/transport/pipe"
 )
 
@@ -107,8 +110,10 @@ type DefaultDispatcher struct {
 	fdns           dns.FakeDNSEngine
 	Counter        sync.Map
 	LinkManagers   sync.Map // map[string]*LinkManager
-	ProbeObservers sync.Map // map[string]func(user, source, target, sniffed, network string, port uint16, at time.Time)
+	ProbeObservers sync.Map // map[string]ProbeObserver
 }
+
+type ProbeObserver func(user, source, target, sniffed, network string, port uint16, at time.Time, meta probeaudit.Metadata)
 
 func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.Destination, sniffed string) {
 	inbound := session.InboundFromContext(ctx)
@@ -119,9 +124,29 @@ func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.De
 	if !ok {
 		return
 	}
-	observer.(func(string, string, string, string, string, uint16, time.Time))(
-		inbound.User.Email, probeAddress(inbound.Source.Address), probeAddress(destination.Address), sniffed,
-		destination.Network.SystemString(), uint16(destination.Port), time.Now())
+	requested := probeAddress(destination.Address)
+	port := uint16(destination.Port)
+	selected := probeaudit.Selected(requested, sniffed, port)
+	meta := probeaudit.Metadata{ClientName: "unknown"}
+	if content := session.ContentFromContext(ctx); content != nil {
+		if status := content.Attribute("probe_anytls_client_name"); status == "present" || status == "absent" {
+			meta.ClientName = status
+		}
+	}
+	if !selected && meta.ClientName != "absent" {
+		return
+	}
+	if conn, ok := stat.TryUnwrapStatsConn(inbound.Conn).(*xtls.Conn); ok {
+		if hello, available := conn.ProbeHello(); available {
+			meta.TLSConnectionID, meta.TLSHelloHash, meta.TLSHelloLimited = hello.ConnectionID, hello.Fingerprint, hello.Truncated
+		}
+	}
+	if !selected && (meta.TLSConnectionID == "" || meta.TLSHelloHash == "") {
+		return
+	}
+	observer.(ProbeObserver)(
+		inbound.User.Email, probeAddress(inbound.Source.Address), requested, sniffed,
+		destination.Network.SystemString(), port, time.Now(), meta)
 }
 
 func probeAddress(address net.Address) string {

@@ -605,6 +605,8 @@ github.com/AdamSLevy/jsonrpc2/v14 v14.1.0 h1:Dy3M9aegiI7d7PF1LUdjbVigJReo+QOceYs
 github.com/AdamSLevy/jsonrpc2/v14 v14.1.0/go.mod h1:ZakZtbCXxCz82NJvq7MoREtiQesnDfrtF6RFUGzQfLo=
 github.com/Alma0010/Xray-core v0.0.0-20261206152206-14ddf61f5094 h1:06hYzcyKRxur6oP5jcm60a80g9VS77NC/KgUqGjlarQ=
 github.com/Alma0010/Xray-core v0.0.0-20261206152206-14ddf61f5094/go.mod h1:YxR4lNkcOZvyTVjjcjWpkwXUCAeUJqQdBwZKWpd+RgQ=
+github.com/Alma0010/Xray-core v0.0.0-20261207142817-561d9893125f h1:qasbyvtp+Eq7SbZhdHyhZGvl5LileRmKIEu2ltmlpbo=
+github.com/Alma0010/Xray-core v0.0.0-20261207142817-561d9893125f/go.mod h1:YxR4lNkcOZvyTVjjcjWpkwXUCAeUJqQdBwZKWpd+RgQ=
 github.com/Azure/azure-sdk-for-go v68.0.0+incompatible h1:fcYLmCpyNYRnvJbPerq7U0hS+6+I79yEDJBqVNcqUzU=
 github.com/Azure/azure-sdk-for-go v68.0.0+incompatible/go.mod h1:9XXNKU+eRnpl9moKnB4QOLf1HestfXbmab5FXxiDBjc=
 github.com/Azure/azure-sdk-for-go/sdk/azcore v1.21.1 h1:jHb/wfvRikGdxMXYV3QG/SzUOPYN9KEUUuC0Yd0/vC0=

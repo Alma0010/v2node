@@ -2,7 +2,6 @@ package core
 
 import (
 	"sync"
-	"time"
 
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
@@ -51,7 +50,7 @@ type retiredTraffic struct {
 	counter *counter.TrafficStorage
 }
 
-func (v *V2Core) SetProbeObserver(tag string, observer func(string, string, string, string, string, uint16, time.Time)) {
+func (v *V2Core) SetProbeObserver(tag string, observer dispatcher.ProbeObserver) {
 	if observer == nil {
 		v.dispatcher.ProbeObservers.Delete(tag)
 		return

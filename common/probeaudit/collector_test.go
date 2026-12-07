@@ -1,6 +1,7 @@
 package probeaudit
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -79,5 +80,54 @@ func TestConcurrentCollection(t *testing.T) {
 	}
 	if len(samples) != 400 || len(ids) != 400 || c.Dropped() != 0 {
 		t.Fatalf("lost or duplicate samples: %d %d", len(samples), len(ids))
+	}
+}
+
+func TestExampleIPRequiresExactPortAndIsOnlyAClue(t *testing.T) {
+	c, err := New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ip, port := range exampleIPs {
+		if !Selected(ip, "", port) || Selected(ip, "", port+1) {
+			t.Fatalf("incorrect IP and port matching for %s", ip)
+		}
+		c.Observe(7, "192.0.2.1", ip, "", "tcp", port, time.Now())
+	}
+	if Selected("192.0.2.5", "", 80) || Selected("192.0.2.5", "", 0) {
+		t.Fatal("unexpected IP accepted")
+	}
+	for _, sample := range c.Snapshot(0) {
+		if sample.TargetSource != "requested_ip" || !sample.RequestedByIP || sample.Target != sample.DestinationIP {
+			t.Fatalf("incorrect requested IP evidence: %#v", sample)
+		}
+	}
+}
+
+func TestFingerprintOnlyIsBoundedAndDoesNotStoreDestination(t *testing.T) {
+	c, err := New(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1700000000, 0)
+	meta := Metadata{TLSConnectionID: strings.Repeat("a", 32), TLSHelloHash: strings.Repeat("b", 64), ClientName: "absent"}
+	c.ObserveFingerprint(7, "192.0.2.1", at, meta)
+	c.ObserveFingerprint(7, "192.0.2.1", at.Add(time.Minute), meta)
+	other := meta
+	other.TLSConnectionID = strings.Repeat("c", 32)
+	other.ClientName = "present"
+	c.ObserveFingerprint(7, "192.0.2.1", at, other)
+	got := c.Snapshot(0)
+	if len(got) != 1 || got[0].TargetSource != "fingerprint_only" || got[0].Target != "" ||
+		got[0].DestinationIP != "" || got[0].Port != 0 || got[0].RequestedByIP {
+		t.Fatalf("metadata-only sample leaked a destination or counted a duplicate: %#v", got)
+	}
+	other.ClientName = "absent"
+	c.ObserveFingerprint(7, "192.0.2.1", at, other)
+	third := other
+	third.TLSConnectionID = strings.Repeat("d", 32)
+	c.ObserveFingerprint(7, "192.0.2.1", at, third)
+	if len(c.Snapshot(0)) != 2 || c.Dropped() != 1 {
+		t.Fatal("metadata queue was not bounded")
 	}
 }

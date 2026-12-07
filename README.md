@@ -65,16 +65,22 @@ v2node update && v2node update_shell
 | --- | --- |
 | 使用反代更新 | `v2node update --proxy && v2node update_shell --proxy` |
 | 使用直連更新 | `v2node update --direct && v2node update_shell --direct` |
-| 更新至指定版本 | `v2node update v0.4.12 --proxy && v2node update_shell --proxy` |
+| 更新至指定版本 | `v2node update v0.4.13 --proxy && v2node update_shell --proxy` |
 | 只更新管理腳本 | `v2node update_shell` |
 
 版本號請使用本倉庫 [Releases](https://github.com/Alma0010/v2node/releases) 中實際存在的版本。若需要重新安裝指定版本，使用上方下載的目前安裝腳本：
 
 ```bash
-bash /tmp/v2node-install.sh v0.4.12 --proxy && v2node update_shell --proxy
+bash /tmp/v2node-install.sh v0.4.13 --proxy && v2node update_shell --proxy
 ```
 
 安裝時，管理腳本會先從對應的 Release 標籤下載，並自動修復舊版更新問題；`update_shell` 再同步 `main` 的維護修正。v0.4.9 已包含 Alpine／OpenRC 與 GeoIP／Geosite 安裝修正；從 v0.4.8 重新安裝時，請使用本文開頭的目前安裝腳本。
+
+### v0.4.13 更新
+
+- 觀察範圍增加圖片中列出的特定目的 IP／埠組合；IP 可能變動或有正常用途，不是專用回顯地址的驗證清單。
+- 已啟用觀察的 TCP/TLS 入站可記錄部分 ClientHello 欄位雜湊及連線識別碼；AnyTLS 只上報客戶端名稱是否存在，不保存名稱原文。
+- 這不是完整 JA3／JA4，也不判定是否為 Go 原生 TLS；自報名稱與目的均可偽造，觀察不會自動封禁。
 
 ### v0.4.12 更新
 
@@ -163,9 +169,9 @@ Linux 預設目錄為 `/var/lib/v2node/traffic`。可在對應 `Nodes` 項目設
 
 ### 測活行為觀察
 
-支援觀察協議的面板可選擇下發開關。開啟後，節點只針對少量公共測試目標記錄連線發起的帳號 ID、來源 IP、目標和時間，交由面板合併 120 秒窗口；它不會讀取流量內容，也不會自行封禁帳號。佇列最多 8192 筆，重啟可能遺失待報資料，滿時會在日誌報告丟棄。
+支援觀察協議的面板可選擇下發開關。開啟後，節點記錄少量指定公共測試目標或圖片所示 IP／埠的帳號 ID、來源 IP、目標和時間，交由面板合併 120 秒窗口。未上報名稱的 AnyTLS 客戶端訪問其他目標時，亦可記錄不含目標的部分 TLS 握手指紋；同一條外層連線只計一次。它不會讀取流量內容，也不會自行封禁帳號。佇列最多 8192 筆，重啟可能遺失待報資料，滿時會在日誌報告丟棄。
 
-公共測試網站也可能由正常用戶使用；客戶端提供的目標或嗅探域名不能證明連線成功或目的端真實身分。本版不識別外層 TLS 指紋，也沒有圖中專用回顯地址的可信清單。舊面板沒有開關時不啟用採集；開關改變時節點依原有配置更新機制重載。
+公共測試網站及圖片中的 IP 也可能由正常用戶使用；客戶端提供的目標或嗅探域名不能證明連線成功或目的端真實身分。外層 TLS 只記錄部分握手指紋，不能據此判斷是否為 Go；AnyTLS 名稱是客戶端自報。沒有圖中專用回顯地址的可信清單。舊面板沒有開關時不啟用採集；開關改變時節點依原有配置更新機制重載。
 
 ### AnyTLS 內建 404
 

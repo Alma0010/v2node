@@ -21,6 +21,20 @@ var targets = map[string]struct{}{
 	"twitter.com": {}, "www.facebook.com": {},
 }
 
+// Literal IP/port pairs visible in the supplied example. They are observed
+// destinations, not a verified list of dedicated echo servers.
+var exampleIPs = map[string]uint16{
+	"103.41.2.6": 80, "104.244.42.197": 443, "117.149.203.79": 80,
+	"220.185.184.53": 80, "220.185.184.84": 80, "8.138.80.41": 8899,
+}
+
+type Metadata struct {
+	TLSConnectionID string
+	TLSHelloHash    string
+	TLSHelloLimited bool
+	ClientName      string // present, absent, or unknown; never the raw name
+}
+
 type Sample struct {
 	ID            string
 	UID           int
@@ -32,15 +46,17 @@ type Sample struct {
 	RequestedByIP bool
 	DestinationIP string
 	ObservedAtMS  int64
+	Metadata      Metadata
 }
 
 type Collector struct {
-	mu       sync.Mutex
-	instance string
-	sequence uint64
-	max      int
-	dropped  uint64
-	queue    []Sample
+	mu              sync.Mutex
+	instance        string
+	sequence        uint64
+	max             int
+	dropped         uint64
+	queue           []Sample
+	fingerprintSeen map[string]time.Time
 }
 
 func New(max int) (*Collector, error) {
@@ -51,7 +67,7 @@ func New(max int) (*Collector, error) {
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, fmt.Errorf("probe observation identity: %w", err)
 	}
-	return &Collector{instance: hex.EncodeToString(random[:]), max: max}, nil
+	return &Collector{instance: hex.EncodeToString(random[:]), max: max, fingerprintSeen: make(map[string]time.Time)}, nil
 }
 
 func target(value string) string {
@@ -65,14 +81,21 @@ func target(value string) string {
 // Observe does not read traffic payloads. sniffedHost is a domain already
 // obtained by the dispatcher's existing HTTP/TLS/QUIC sniffer, when available.
 // A sniffed name is client-supplied and is not proof of the server's identity.
-func Selected(requestedHost, sniffedHost string) bool {
-	if _, err := netip.ParseAddr(strings.TrimSpace(requestedHost)); err == nil {
-		return target(sniffedHost) != ""
+func Selected(requestedHost, sniffedHost string, port uint16) bool {
+	if port == 0 {
+		return false
+	}
+	if ip, err := netip.ParseAddr(strings.TrimSpace(requestedHost)); err == nil {
+		return target(sniffedHost) != "" || exampleIPs[ip.Unmap().String()] == port
 	}
 	return target(requestedHost) != ""
 }
 
 func (c *Collector) Observe(uid int, sourceIP, requestedHost, sniffedHost, network string, port uint16, at time.Time) {
+	c.ObserveWithMetadata(uid, sourceIP, requestedHost, sniffedHost, network, port, at, Metadata{})
+}
+
+func (c *Collector) ObserveWithMetadata(uid int, sourceIP, requestedHost, sniffedHost, network string, port uint16, at time.Time, meta Metadata) {
 	if uid <= 0 || port == 0 || (network != "tcp" && network != "udp") {
 		return
 	}
@@ -86,6 +109,9 @@ func (c *Collector) Observe(uid int, sourceIP, requestedHost, sniffedHost, netwo
 	host, source := target(requestedHost), "requested"
 	if requestedByIP {
 		host, source = target(sniffedHost), "sniffed"
+		if host == "" && exampleIPs[destinationIP.Unmap().String()] == port {
+			host, source = destinationIP.Unmap().String(), "requested_ip"
+		}
 	}
 	if host == "" {
 		return
@@ -100,11 +126,53 @@ func (c *Collector) Observe(uid int, sourceIP, requestedHost, sniffedHost, netwo
 	c.sequence++
 	sample := Sample{ID: fmt.Sprintf("%s-%x", c.instance, c.sequence), UID: uid,
 		SourceIP: ip.Unmap().String(), Target: host, TargetSource: source,
-		Network: network, Port: port, RequestedByIP: requestedByIP, ObservedAtMS: at.UnixMilli()}
+		Network: network, Port: port, RequestedByIP: requestedByIP, ObservedAtMS: at.UnixMilli(), Metadata: meta}
 	if requestedByIP {
 		sample.DestinationIP = destinationIP.Unmap().String()
 	}
 	c.queue = append(c.queue, sample)
+}
+
+// ObserveFingerprint records one metadata-only sample per outer TLS connection
+// when the AnyTLS client omitted its name. It never retains an unrelated target.
+func (c *Collector) ObserveFingerprint(uid int, sourceIP string, at time.Time, meta Metadata) {
+	if uid <= 0 || meta.ClientName != "absent" || len(meta.TLSConnectionID) != 32 || len(meta.TLSHelloHash) != 64 {
+		return
+	}
+	if _, err := hex.DecodeString(meta.TLSConnectionID); err != nil {
+		return
+	}
+	if _, err := hex.DecodeString(meta.TLSHelloHash); err != nil {
+		return
+	}
+	ip, err := netip.ParseAddr(strings.TrimSpace(sourceIP))
+	if err != nil || ip.IsUnspecified() {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if previous, ok := c.fingerprintSeen[meta.TLSConnectionID]; ok && at.Sub(previous) < 10*time.Minute {
+		return
+	}
+	if len(c.queue) >= c.max {
+		c.dropped++
+		return
+	}
+	if len(c.fingerprintSeen) >= c.max {
+		for id, seen := range c.fingerprintSeen {
+			if at.Sub(seen) >= 10*time.Minute {
+				delete(c.fingerprintSeen, id)
+			}
+		}
+		if len(c.fingerprintSeen) >= c.max {
+			c.dropped++
+			return
+		}
+	}
+	c.sequence++
+	c.fingerprintSeen[meta.TLSConnectionID] = at
+	c.queue = append(c.queue, Sample{ID: fmt.Sprintf("%s-%x", c.instance, c.sequence), UID: uid,
+		SourceIP: ip.Unmap().String(), TargetSource: "fingerprint_only", Network: "tcp", ObservedAtMS: at.UnixMilli(), Metadata: meta})
 }
 
 // Snapshot and Acknowledge must be called by one sender at a time. Samples

@@ -9,6 +9,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
 	"github.com/wyx2685/v2node/common/probeaudit"
+	xtls "github.com/xtls/xray-core/transport/internet/tls"
 )
 
 const probeQueueLimit = 8192
@@ -20,8 +21,12 @@ func (c *Controller) startProbeObservation() error {
 		return err
 	}
 	c.probeCollector = collector
-	c.server.SetProbeObserver(c.tag, func(user, source, requested, sniffed, network string, port uint16, at time.Time) {
-		if !probeaudit.Selected(requested, sniffed) {
+	if c.info.Common.ServerPort > 0 && c.info.Common.ServerPort <= 65535 {
+		c.probeReleaseHello = xtls.AcquireProbeHelloPort(uint16(c.info.Common.ServerPort))
+	}
+	c.server.SetProbeObserver(c.tag, func(user, source, requested, sniffed, network string, port uint16, at time.Time, meta probeaudit.Metadata) {
+		selected := probeaudit.Selected(requested, sniffed, port)
+		if !selected && (meta.ClientName != "absent" || meta.TLSConnectionID == "" || meta.TLSHelloHash == "") {
 			return
 		}
 		uid := c.server.ResolveProbeUser(user)
@@ -29,7 +34,11 @@ func (c *Controller) startProbeObservation() error {
 			c.probeUnresolved.Add(1)
 			return
 		}
-		collector.Observe(uid, source, requested, sniffed, network, port, at)
+		if selected {
+			collector.ObserveWithMetadata(uid, source, requested, sniffed, network, port, at, meta)
+		} else {
+			collector.ObserveFingerprint(uid, source, at, meta)
+		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	c.probeCancel = cancel
@@ -45,7 +54,7 @@ func (c *Controller) startProbeObservation() error {
 				return
 			case <-ticker.C:
 				if dropped := collector.Dropped(); dropped > lastDropped {
-					log.WithFields(log.Fields{"tag": c.tag, "total": dropped}).Warn("Probe observation queue full; evidence was dropped")
+					log.WithFields(log.Fields{"tag": c.tag, "total": dropped}).Warn("Probe observation queue or session window full; evidence was dropped")
 					lastDropped = dropped
 				}
 				if unresolved := c.probeUnresolved.Load(); unresolved > lastUnresolved {
@@ -75,7 +84,9 @@ func (c *Controller) reportProbeObservations(ctx context.Context) error {
 				ID: sample.ID, UID: sample.UID, SourceIP: sample.SourceIP, Target: sample.Target,
 				TargetSource: sample.TargetSource, Network: sample.Network, Port: sample.Port,
 				RequestedByIP: sample.RequestedByIP, DestinationIP: sample.DestinationIP,
-				ObservedAtMS: sample.ObservedAtMS,
+				ObservedAtMS:    sample.ObservedAtMS,
+				TLSConnectionID: sample.Metadata.TLSConnectionID, TLSHelloHash: sample.Metadata.TLSHelloHash,
+				TLSHelloLimited: sample.Metadata.TLSHelloLimited, ClientName: sample.Metadata.ClientName,
 			})
 		}
 		if len(observations) > 0 {

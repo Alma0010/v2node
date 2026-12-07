@@ -35,6 +35,7 @@ type Controller struct {
 	trafficStopped          bool
 	probeCollector          *probeaudit.Collector
 	probeCancel             context.CancelFunc
+	probeReleaseHello       func()
 	probeWait               sync.WaitGroup
 	probeUnresolved         atomic.Uint64
 	syncMu                  sync.Mutex
@@ -141,6 +142,9 @@ func (c *Controller) Close() error {
 		c.probeCancel()
 		c.probeWait.Wait()
 		c.server.SetProbeObserver(c.tag, nil)
+		if c.probeReleaseHello != nil {
+			c.probeReleaseHello()
+		}
 	}
 	if c.nodeInfoMonitorPeriodic != nil {
 		c.nodeInfoMonitorPeriodic.Close()

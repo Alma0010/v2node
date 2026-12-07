@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,8 +124,12 @@ func TestActualPHPProbeEndpointDeduplicatesLostReply(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		meta := probeaudit.Metadata{TLSConnectionID: strings.Repeat("a", 32), TLSHelloHash: strings.Repeat("a", 64), ClientName: "absent"}
+		if id == 4 {
+			meta = probeaudit.Metadata{TLSConnectionID: strings.Repeat("b", 32), TLSHelloHash: strings.Repeat("b", 64), ClientName: "present"}
+		}
 		for _, target := range targets {
-			collector.Observe(7, source, target, "", "tcp", 443, time.Now())
+			collector.ObserveWithMetadata(7, source, target, "", "tcp", 443, time.Now(), meta)
 		}
 		return &Controller{apiClient: api, probeCollector: collector}
 	}
@@ -149,12 +154,18 @@ func TestActualPHPProbeEndpointDeduplicatesLostReply(t *testing.T) {
 		Evidence struct {
 			Connections int `json:"connections"`
 			Nodes       int `json:"node_count"`
+			TLSSessions int `json:"tls_session_count"`
+			ClientNames struct {
+				Absent  int `json:"absent"`
+				Present int `json:"present"`
+			} `json:"client_name_session_counts"`
 		} `json:"evidence"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&state); err != nil {
 		t.Fatal(err)
 	}
-	if state.Windows != 1 || state.Evidence.Connections != 6 || state.Evidence.Nodes != 2 {
+	if state.Windows != 1 || state.Evidence.Connections != 6 || state.Evidence.Nodes != 2 || state.Evidence.TLSSessions != 2 ||
+		state.Evidence.ClientNames.Absent != 1 || state.Evidence.ClientNames.Present != 1 {
 		t.Fatalf("actual PHP endpoint lost or duplicated observations: %+v", state)
 	}
 }
@@ -201,8 +212,8 @@ func TestActualVLESSProbeObservationAndDisabledForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.SetProbeObserver(info.Tag, func(user, source, requested, sniffed, network string, port uint16, at time.Time) {
-		collector.Observe(server.ResolveProbeUser(user), source, requested, sniffed, network, port, at)
+	server.SetProbeObserver(info.Tag, func(user, source, requested, sniffed, network string, port uint16, at time.Time, meta probeaudit.Metadata) {
+		collector.ObserveWithMetadata(server.ResolveProbeUser(user), source, requested, sniffed, network, port, at, meta)
 	})
 	clientJSON, _ := json.Marshal(map[string]any{"log": map[string]any{"loglevel": "warning"}, "outbounds": []any{map[string]any{
 		"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{
