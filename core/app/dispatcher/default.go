@@ -103,22 +103,28 @@ func (r *cachedReader) Interrupt() {
 
 // DefaultDispatcher is a default implementation of Dispatcher.
 type DefaultDispatcher struct {
-	ohm            outbound.Manager
-	router         routing.Router
-	policy         policy.Manager
-	stats          stats.Manager
-	fdns           dns.FakeDNSEngine
-	Counter        sync.Map
-	LinkManagers   sync.Map // map[string]*LinkManager
-	ProbeObservers sync.Map // map[string]ProbeObserver
+	ohm               outbound.Manager
+	router            routing.Router
+	policy            policy.Manager
+	stats             stats.Manager
+	fdns              dns.FakeDNSEngine
+	Counter           sync.Map
+	LinkManagers      sync.Map // map[string]*LinkManager
+	ProbeObservers    sync.Map // map[string]ProbeObserver
+	EvidenceObservers sync.Map // map[string]EvidenceObserver
 }
 
 type ProbeObserver func(user, source, target, sniffed, network string, port uint16, at time.Time, meta probeaudit.Metadata)
+type EvidenceObserver func(user, source string, sourcePort uint16, target, sniffed, network string, targetPort uint16, at time.Time)
 
 func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.Destination, sniffed string) {
 	inbound := session.InboundFromContext(ctx)
 	if inbound == nil || inbound.User == nil || inbound.Source.Address == nil || destination.Address == nil {
 		return
+	}
+	if observer, ok := d.EvidenceObservers.Load(inbound.Tag); ok {
+		observer.(EvidenceObserver)(inbound.User.Email, probeAddress(inbound.Source.Address), uint16(inbound.Source.Port),
+			probeAddress(destination.Address), sniffed, destination.Network.SystemString(), uint16(destination.Port), time.Now())
 	}
 	observer, ok := d.ProbeObservers.Load(inbound.Tag)
 	if !ok {

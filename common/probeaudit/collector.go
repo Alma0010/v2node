@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -49,14 +51,24 @@ type Sample struct {
 	Metadata      Metadata
 }
 
+// Sample delivery is bounded across both the incoming queue and the pending
+// report. A slow reporter cannot make an authenticated proxy connection wait.
 type Collector struct {
-	mu              sync.Mutex
-	instance        string
-	sequence        uint64
-	max             int
-	dropped         uint64
-	queue           []Sample
-	fingerprintSeen map[string]time.Time
+	instance         string
+	sequence         atomic.Uint64
+	max              int64
+	dropped          atomic.Uint64
+	queued           atomic.Int64
+	incoming         chan Sample
+	senderMu         sync.Mutex
+	pending          []Sample
+	fingerprints     [64]fingerprintShard
+	fingerprintCount atomic.Int64
+}
+
+type fingerprintShard struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
 }
 
 func New(max int) (*Collector, error) {
@@ -67,7 +79,29 @@ func New(max int) (*Collector, error) {
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, fmt.Errorf("probe observation identity: %w", err)
 	}
-	return &Collector{instance: hex.EncodeToString(random[:]), max: max, fingerprintSeen: make(map[string]time.Time)}, nil
+	return &Collector{instance: hex.EncodeToString(random[:]), max: int64(max), incoming: make(chan Sample, max)}, nil
+}
+
+func (c *Collector) nextID() string {
+	return c.instance + "-" + strconv.FormatUint(c.sequence.Add(1), 16)
+}
+
+// enqueue never waits for the reporting worker. queued includes records that
+// are being retried, so the complete in-memory buffer respects the same limit.
+func (c *Collector) enqueue(sample Sample) bool {
+	if c.queued.Add(1) > c.max {
+		c.queued.Add(-1)
+		c.dropped.Add(1)
+		return false
+	}
+	select {
+	case c.incoming <- sample:
+		return true
+	default:
+		c.queued.Add(-1)
+		c.dropped.Add(1)
+		return false
+	}
 }
 
 func target(value string) string {
@@ -117,20 +151,13 @@ func (c *Collector) ObserveWithMetadata(uid int, sourceIP, requestedHost, sniffe
 		return
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.queue) >= c.max {
-		c.dropped++
-		return
-	}
-	c.sequence++
-	sample := Sample{ID: fmt.Sprintf("%s-%x", c.instance, c.sequence), UID: uid,
+	sample := Sample{ID: c.nextID(), UID: uid,
 		SourceIP: ip.Unmap().String(), Target: host, TargetSource: source,
 		Network: network, Port: port, RequestedByIP: requestedByIP, ObservedAtMS: at.UnixMilli(), Metadata: meta}
 	if requestedByIP {
 		sample.DestinationIP = destinationIP.Unmap().String()
 	}
-	c.queue = append(c.queue, sample)
+	c.enqueue(sample)
 }
 
 // ObserveFingerprint records one metadata-only sample per outer TLS connection
@@ -149,62 +176,88 @@ func (c *Collector) ObserveFingerprint(uid int, sourceIP string, at time.Time, m
 	if err != nil || ip.IsUnspecified() {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if previous, ok := c.fingerprintSeen[meta.TLSConnectionID]; ok && at.Sub(previous) < 10*time.Minute {
+	// Connection IDs are random hex, so their first byte distributes locks.
+	// Contention can only affect this one fingerprint, never proxy forwarding.
+	prefix, _ := hex.DecodeString(meta.TLSConnectionID[:2])
+	shard := &c.fingerprints[int(prefix[0])%len(c.fingerprints)]
+	if !shard.mu.TryLock() {
+		c.dropped.Add(1)
 		return
 	}
-	if len(c.queue) >= c.max {
-		c.dropped++
+	defer shard.mu.Unlock()
+	previous, exists := shard.seen[meta.TLSConnectionID]
+	if exists && at.Sub(previous) < 10*time.Minute {
 		return
 	}
-	if len(c.fingerprintSeen) >= c.max {
-		for id, seen := range c.fingerprintSeen {
-			if at.Sub(seen) >= 10*time.Minute {
-				delete(c.fingerprintSeen, id)
-			}
-		}
-		if len(c.fingerprintSeen) >= c.max {
-			c.dropped++
-			return
-		}
+	if !exists && c.fingerprintCount.Add(1) > c.max {
+		c.fingerprintCount.Add(-1)
+		c.dropped.Add(1)
+		return
 	}
-	c.sequence++
-	c.fingerprintSeen[meta.TLSConnectionID] = at
-	c.queue = append(c.queue, Sample{ID: fmt.Sprintf("%s-%x", c.instance, c.sequence), UID: uid,
-		SourceIP: ip.Unmap().String(), TargetSource: "fingerprint_only", Network: "tcp", ObservedAtMS: at.UnixMilli(), Metadata: meta})
+	sample := Sample{ID: c.nextID(), UID: uid,
+		SourceIP: ip.Unmap().String(), TargetSource: "fingerprint_only", Network: "tcp", ObservedAtMS: at.UnixMilli(), Metadata: meta}
+	if !c.enqueue(sample) {
+		if !exists {
+			c.fingerprintCount.Add(-1)
+		}
+		return
+	}
+	if shard.seen == nil {
+		shard.seen = make(map[string]time.Time)
+	}
+	shard.seen[meta.TLSConnectionID] = at
 }
 
-// Snapshot and Acknowledge must be called by one sender at a time. Samples
-// remain queued after an uncertain response, retaining the same IDs on retry.
+// Snapshot and Acknowledge are called by one reporter. Samples stay in the
+// pending buffer after an uncertain acknowledgement, with stable identities.
 func (c *Collector) Snapshot(limit int) []Sample {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if limit <= 0 || limit > len(c.queue) {
-		limit = len(c.queue)
+	c.senderMu.Lock()
+	defer c.senderMu.Unlock()
+	if limit <= 0 || int64(limit) > c.max {
+		limit = int(c.max)
 	}
-	return append([]Sample(nil), c.queue[:limit]...)
+	for len(c.pending) < limit {
+		select {
+		case sample := <-c.incoming:
+			c.pending = append(c.pending, sample)
+		default:
+			return append([]Sample(nil), c.pending...)
+		}
+	}
+	return append([]Sample(nil), c.pending[:limit]...)
 }
 
 func (c *Collector) Acknowledge(samples []Sample) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(samples) > len(c.queue) {
+	c.senderMu.Lock()
+	defer c.senderMu.Unlock()
+	if len(samples) > len(c.pending) {
 		return fmt.Errorf("probe observation acknowledgement exceeds queue")
 	}
 	for i := range samples {
-		if samples[i].ID != c.queue[i].ID {
+		if samples[i].ID != c.pending[i].ID {
 			return fmt.Errorf("probe observation acknowledgement does not match queue")
 		}
 	}
-	remaining := copy(c.queue, c.queue[len(samples):])
-	clear(c.queue[remaining:])
-	c.queue = c.queue[:remaining]
+	remaining := copy(c.pending, c.pending[len(samples):])
+	clear(c.pending[remaining:])
+	c.pending = c.pending[:remaining]
+	c.queued.Add(-int64(len(samples)))
 	return nil
 }
 
-func (c *Collector) Dropped() uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.dropped
+// PruneFingerprints runs on the reporting worker, never on a proxy connection.
+func (c *Collector) PruneFingerprints(before time.Time) {
+	for i := range c.fingerprints {
+		shard := &c.fingerprints[i]
+		shard.mu.Lock()
+		for id, seen := range shard.seen {
+			if !seen.After(before) {
+				delete(shard.seen, id)
+				c.fingerprintCount.Add(-1)
+			}
+		}
+		shard.mu.Unlock()
+	}
 }
+
+func (c *Collector) Dropped() uint64 { return c.dropped.Load() }

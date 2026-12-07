@@ -79,7 +79,7 @@ func TestConcurrentCollection(t *testing.T) {
 		ids[sample.ID] = struct{}{}
 	}
 	if len(samples) != 400 || len(ids) != 400 || c.Dropped() != 0 {
-		t.Fatalf("lost or duplicate samples: %d %d", len(samples), len(ids))
+		t.Fatalf("unexpected loss or duplicate samples: got=%d unique=%d dropped=%d", len(samples), len(ids), c.Dropped())
 	}
 }
 
@@ -129,5 +129,53 @@ func TestFingerprintOnlyIsBoundedAndDoesNotStoreDestination(t *testing.T) {
 	c.ObserveFingerprint(7, "192.0.2.1", at, third)
 	if len(c.Snapshot(0)) != 2 || c.Dropped() != 1 {
 		t.Fatal("metadata queue was not bounded")
+	}
+}
+
+// A stalled reporter must not stall proxy connections, and the lost sample
+// must be retained when the bounded queue still has space.
+func TestObservationDoesNotWaitForReporter(t *testing.T) {
+	c, err := New(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.senderMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		c.Observe(1, "192.0.2.1", "api.ip.sb", "", "tcp", 443, time.Now())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		c.senderMu.Unlock()
+		t.Fatal("observation waited for reporter lock")
+	}
+	c.senderMu.Unlock()
+	if c.Dropped() != 0 || len(c.Snapshot(0)) != 1 {
+		t.Fatal("reporter contention lost a sample")
+	}
+}
+
+func TestFingerprintPruningRunsIndependently(t *testing.T) {
+	c, err := New(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1700000000, 0)
+	m := Metadata{TLSConnectionID: strings.Repeat("a", 32), TLSHelloHash: strings.Repeat("b", 64), ClientName: "absent"}
+	c.ObserveFingerprint(7, "192.0.2.1", at, m)
+	if err := c.Acknowledge(c.Snapshot(0)); err != nil {
+		t.Fatal(err)
+	}
+	m.TLSConnectionID = strings.Repeat("c", 32)
+	c.ObserveFingerprint(7, "192.0.2.1", at.Add(11*time.Minute), m)
+	if c.Dropped() != 1 || len(c.Snapshot(0)) != 0 {
+		t.Fatal("fingerprint map capacity was not enforced")
+	}
+	c.PruneFingerprints(at.Add(time.Minute))
+	c.ObserveFingerprint(7, "192.0.2.1", at.Add(11*time.Minute), m)
+	if len(c.Snapshot(0)) != 1 || c.Dropped() != 1 {
+		t.Fatal("background cleanup did not release expired fingerprint")
 	}
 }

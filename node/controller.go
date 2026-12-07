@@ -38,6 +38,8 @@ type Controller struct {
 	probeReleaseHello       func()
 	probeWait               sync.WaitGroup
 	probeUnresolved         atomic.Uint64
+	evidenceCancel          context.CancelFunc
+	evidenceWait            sync.WaitGroup
 	syncMu                  sync.Mutex
 	closed                  bool
 }
@@ -133,11 +135,21 @@ func (c *Controller) Start(x *core.V2Core) (startErr error) {
 		}
 	}
 	c.startTasks(node)
+	c.startConnectionEvidenceControl()
 	return nil
 }
 
 // Close implement the Close() function of the service interface
 func (c *Controller) Close() error {
+	if c.evidenceCancel != nil {
+		c.server.SetEvidenceObserver(c.tag, nil)
+		c.evidenceCancel()
+		c.evidenceWait.Wait()
+		// A policy response may race with shutdown. Remove the observer again
+		// after the worker exits so a reused tag cannot retain an old collector.
+		c.server.SetEvidenceObserver(c.tag, nil)
+		c.apiClient.CloseConnectionEvidence()
+	}
 	if c.probeCancel != nil {
 		c.probeCancel()
 		c.probeWait.Wait()

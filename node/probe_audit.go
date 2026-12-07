@@ -53,8 +53,9 @@ func (c *Controller) startProbeObservation() error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				collector.PruneFingerprints(time.Now().Add(-10 * time.Minute))
 				if dropped := collector.Dropped(); dropped > lastDropped {
-					log.WithFields(log.Fields{"tag": c.tag, "total": dropped}).Warn("Probe observation queue or session window full; evidence was dropped")
+					log.WithFields(log.Fields{"tag": c.tag, "total": dropped}).Warn("Probe observation dropped: queue full, fingerprint limit, or collector busy")
 					lastDropped = dropped
 				}
 				if unresolved := c.probeUnresolved.Load(); unresolved > lastUnresolved {

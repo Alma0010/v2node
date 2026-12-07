@@ -20,6 +20,7 @@ import (
 	"time"
 
 	panel "github.com/wyx2685/v2node/api/v2board"
+	"github.com/wyx2685/v2node/common/evidencelog"
 	"github.com/wyx2685/v2node/common/format"
 	"github.com/wyx2685/v2node/common/probeaudit"
 	"github.com/wyx2685/v2node/conf"
@@ -106,6 +107,13 @@ func TestActualAnyTLSProbeObservationAndDisabledForwarding(t *testing.T) {
 		}
 	}
 	server.SetProbeObserver(info.Tag, observe)
+	evidence, err := evidencelog.New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetEvidenceObserver(info.Tag, func(user, source string, sourcePort uint16, target, sniffed, network string, targetPort uint16, at time.Time) {
+		evidence.Observe(server.ResolveProbeUser(user), source, sourcePort, target, sniffed, network, targetPort, at)
+	})
 	clientJSON, _ := json.Marshal(map[string]any{"log": map[string]any{"loglevel": "warning"}, "outbounds": []any{map[string]any{
 		"protocol": "anytls", "settings": map[string]any{"address": "127.0.0.1", "port": port, "password": user.Uuid},
 		"streamSettings": map[string]any{"security": "tls", "tlsSettings": map[string]any{"pinnedPeerCertSha256": fmt.Sprintf("%x", pin), "serverName": "test.invalid"}},
@@ -152,6 +160,11 @@ func TestActualAnyTLSProbeObservationAndDisabledForwarding(t *testing.T) {
 			t.Fatalf("local forwarding: %q %v", body, err)
 		}
 	}
+	records := evidence.Take(16)
+	if len(records) != 2 || records[0].UID != 7 || records[0].Target != "api.ip.sb" || records[0].SourcePort == 0 || records[1].UID != 7 {
+		t.Fatalf("authenticated AnyTLS evidence missing: %+v", records)
+	}
+	server.SetEvidenceObserver(info.Tag, nil)
 	got := collector.Snapshot(0)
 	if len(got) != 1 || got[0].UID != 7 || got[0].Target != "api.ip.sb" || got[0].TargetSource != "requested" ||
 		len(got[0].Metadata.TLSConnectionID) != 32 || len(got[0].Metadata.TLSHelloHash) != 64 ||

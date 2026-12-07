@@ -50,6 +50,14 @@ type retiredTraffic struct {
 	counter *counter.TrafficStorage
 }
 
+func (v *V2Core) SetEvidenceObserver(tag string, observer dispatcher.EvidenceObserver) {
+	if observer == nil {
+		v.dispatcher.EvidenceObservers.Delete(tag)
+		return
+	}
+	v.dispatcher.EvidenceObservers.Store(tag, observer)
+}
+
 func (v *V2Core) SetProbeObserver(tag string, observer dispatcher.ProbeObserver) {
 	if observer == nil {
 		v.dispatcher.ProbeObservers.Delete(tag)

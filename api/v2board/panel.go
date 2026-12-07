@@ -3,6 +3,7 @@ package panel
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 type Client struct {
 	client               *resty.Client
 	trafficClient        *resty.Client
+	evidenceClient       *resty.Client
 	APIHost              string
 	Token                string
 	NodeId               int
@@ -72,9 +74,22 @@ func New(c *conf.NodeConfig) (*Client, error) {
 	} else {
 		trafficClient.SetTimeout(time.Duration(conf.DefaultNodeTimeout) * time.Second)
 	}
+	evidenceClient := resty.New()
+	evidenceClient.SetBaseURL(c.APIHost)
+	evidenceClient.SetQueryParams(map[string]string{"node_type": "v2node", "node_id": strconv.Itoa(c.NodeID)})
+	evidenceClient.SetRetryCount(0)
+	evidenceClient.SetRedirectPolicy(resty.NoRedirectPolicy())
+	evidenceClient.SetTimeout(5 * time.Second)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 2
+	transport.MaxIdleConnsPerHost = 2
+	transport.MaxConnsPerHost = 2
+	transport.IdleConnTimeout = 60 * time.Second
+	evidenceClient.SetTransport(transport)
 	return &Client{
 		client:               client,
 		trafficClient:        trafficClient,
+		evidenceClient:       evidenceClient,
 		Token:                c.Key,
 		APIHost:              c.APIHost,
 		NodeId:               c.NodeID,
