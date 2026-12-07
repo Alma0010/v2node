@@ -1,0 +1,49 @@
+package panel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+type ProbeObservation struct {
+	ID            string `json:"id"`
+	UID           int    `json:"uid"`
+	SourceIP      string `json:"source_ip"`
+	Target        string `json:"target"`
+	TargetSource  string `json:"target_source"`
+	Network       string `json:"network"`
+	Port          uint16 `json:"port"`
+	RequestedByIP bool   `json:"requested_by_ip"`
+	DestinationIP string `json:"destination_ip,omitempty"`
+	ObservedAtMS  int64  `json:"observed_at_ms"`
+}
+
+func (c *Client) ReportProbeObservations(ctx context.Context, batchID string, observations []ProbeObservation) error {
+	r, err := c.trafficClient.R().SetContext(ctx).
+		SetHeader("Content-Type", "application/json").
+		SetHeader("X-V2Node-Probe-Version", "1").
+		SetHeader("X-V2Node-Probe-Batch", batchID).
+		SetBody(map[string]any{"observations": observations}).
+		SetResponseBodyLimit(1024 * 16).
+		Post("/api/v1/server/UniProxy/probeAudit")
+	if err != nil {
+		return safeTrafficError(err)
+	}
+	if r == nil {
+		return errors.New("empty probe observation response")
+	}
+	if r.StatusCode() != 200 {
+		return fmt.Errorf("probe observation HTTP %d", r.StatusCode())
+	}
+	var ack struct {
+		Data    bool   `json:"data"`
+		Version int    `json:"probe_version"`
+		Batch   string `json:"batch_id"`
+	}
+	if err := json.Unmarshal(r.Body(), &ack); err != nil || !ack.Data || ack.Version != 1 || ack.Batch != batchID {
+		return errors.New("invalid probe observation acknowledgement")
+	}
+	return nil
+}

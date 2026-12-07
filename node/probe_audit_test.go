@@ -1,0 +1,258 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	panel "github.com/wyx2685/v2node/api/v2board"
+	"github.com/wyx2685/v2node/common/probeaudit"
+	"github.com/wyx2685/v2node/conf"
+	vcore "github.com/wyx2685/v2node/core"
+	"github.com/wyx2685/v2node/limiter"
+	xnet "github.com/xtls/xray-core/common/net"
+	xcore "github.com/xtls/xray-core/core"
+	coreConf "github.com/xtls/xray-core/infra/conf"
+)
+
+func TestProbeReportRetryRetainsIdentityAndDoesNotAffectTraffic(t *testing.T) {
+	var calls int
+	var first string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/server/UniProxy/probeAudit" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		calls++
+		body, _ := io.ReadAll(r.Body)
+		if calls == 1 {
+			first = string(body)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		if first != string(body) {
+			t.Error("retry changed observed event identity")
+		}
+		var data struct {
+			Observations []panel.ProbeObservation `json:"observations"`
+		}
+		if err := json.Unmarshal(body, &data); err != nil || len(data.Observations) != 1 || data.Observations[0].UID != 7 {
+			t.Errorf("unexpected payload %s: %v", body, err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": true, "probe_version": 1, "batch_id": r.Header.Get("X-V2Node-Probe-Batch")})
+	}))
+	defer server.Close()
+	api, err := panel.New(&conf.NodeConfig{APIHost: server.URL, NodeID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector, err := probeaudit.New(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector.Observe(7, "192.0.2.1", "api.ip.sb", "", "tcp", 443, time.Now())
+	c := &Controller{apiClient: api, probeCollector: collector}
+	if err := c.reportProbeObservations(context.Background()); err == nil || len(collector.Snapshot(0)) != 1 {
+		t.Fatal("failed report should retain the observation")
+	}
+	if err := c.reportProbeObservations(context.Background()); err != nil || len(collector.Snapshot(0)) != 0 || calls != 2 {
+		t.Fatalf("acknowledged retry not removed: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestActualPHPProbeEndpointDeduplicatesLostReply(t *testing.T) {
+	backend := os.Getenv("V2NODE_PROBE_PANEL_FIXTURE")
+	if backend == "" {
+		t.Skip("set V2NODE_PROBE_PANEL_FIXTURE to the isolated loopback PHP fixture")
+	}
+	parsed, err := url.Parse(backend)
+	if err != nil || parsed.Scheme != "http" || net.ParseIP(parsed.Hostname()) == nil || !net.ParseIP(parsed.Hostname()).IsLoopback() {
+		t.Fatal("refusing a non-loopback PHP fixture")
+	}
+	dropped := false
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, backend+r.URL.RequestURI(), r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(500)
+			return
+		}
+		req.Header = r.Header.Clone()
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(502)
+			return
+		}
+		defer response.Body.Close()
+		if !dropped && r.URL.Path == "/api/v1/server/UniProxy/probeAudit" {
+			dropped = true
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		for name, values := range response.Header {
+			for _, value := range values {
+				w.Header().Add(name, value)
+			}
+		}
+		w.WriteHeader(response.StatusCode)
+		_, _ = io.Copy(w, response.Body)
+	}))
+	defer proxy.Close()
+	makeController := func(id int, source string, targets []string) *Controller {
+		api, err := panel.New(&conf.NodeConfig{APIHost: proxy.URL, NodeID: id, Key: "fixture-token"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		collector, err := probeaudit.New(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range targets {
+			collector.Observe(7, source, target, "", "tcp", 443, time.Now())
+		}
+		return &Controller{apiClient: api, probeCollector: collector}
+	}
+	first := makeController(3, "192.0.2.1", []string{"api.ip.sb", "api.ipify.org", "telegram.org"})
+	second := makeController(4, "198.51.100.2", []string{"twitter.com", "api.nn.ci", "ifconfig.co"})
+	if err := first.reportProbeObservations(context.Background()); err == nil || !dropped {
+		t.Fatal("missing simulated lost acknowledgement")
+	}
+	if err := first.reportProbeObservations(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.reportProbeObservations(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.Get(backend + "/fixture/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var state struct {
+		Windows  int `json:"windows"`
+		Evidence struct {
+			Connections int `json:"connections"`
+			Nodes       int `json:"node_count"`
+		} `json:"evidence"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Windows != 1 || state.Evidence.Connections != 6 || state.Evidence.Nodes != 2 {
+		t.Fatalf("actual PHP endpoint lost or duplicated observations: %+v", state)
+	}
+}
+
+func TestActualVLESSProbeObservationAndDisabledForwarding(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("local-fixture"))
+	}))
+	defer destination.Close()
+	_, dstPort, err := net.SplitHostPort(destination.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbound, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := inbound.Addr().(*net.TCPAddr).Port
+	_ = inbound.Close()
+	routeBytes, _ := json.Marshal(map[string]any{"tag": "probe-loopback", "protocol": "freedom", "settings": map[string]any{
+		"redirect": "127.0.0.1:" + dstPort, "finalRules": []any{map[string]any{"action": "allow", "ip": []string{"127.0.0.1/32"}}},
+	}})
+	route := string(routeBytes)
+	info := &panel.NodeInfo{Id: 1, Type: "vless", Tag: "probe-fixture", Common: &panel.CommonNode{
+		ListenIP: "127.0.0.1", ServerPort: port, Network: "tcp",
+		Routes: []panel.Route{{Action: "default_out", ActionValue: &route}},
+	}}
+	user := panel.UserInfo{Id: 7, Uuid: "a597054c-b551-4dac-afd9-0c3eb08b753f"}
+	limiter.Init()
+	limiter.AddLimiter(info.Type, info.Tag, []panel.UserInfo{user}, nil)
+	defer limiter.DeleteLimiter(info.Tag)
+	server := vcore.New(conf.New())
+	if err := server.Start([]*panel.NodeInfo{info}); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if err := server.AddNode(info.Tag, info); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.AddUsers(&vcore.AddUsersParams{Tag: info.Tag, NodeInfo: info, Users: []panel.UserInfo{user}}); err != nil {
+		t.Fatal(err)
+	}
+	collector, err := probeaudit.New(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetProbeObserver(info.Tag, func(user, source, requested, sniffed, network string, port uint16, at time.Time) {
+		collector.Observe(server.ResolveProbeUser(user), source, requested, sniffed, network, port, at)
+	})
+	clientJSON, _ := json.Marshal(map[string]any{"log": map[string]any{"loglevel": "warning"}, "outbounds": []any{map[string]any{
+		"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{
+			"address": "127.0.0.1", "port": port, "users": []any{map[string]any{"id": user.Uuid, "encryption": "none"}},
+		}}},
+	}}})
+	var clientConf coreConf.Config
+	if err := json.Unmarshal(clientJSON, &clientConf); err != nil {
+		t.Fatal(err)
+	}
+	built, err := clientConf.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := xcore.New(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, portText, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		n, err := strconv.Atoi(portText)
+		if err != nil {
+			return nil, err
+		}
+		return xcore.Dial(ctx, client, xnet.TCPDestination(xnet.ParseAddress(host), xnet.Port(n)))
+	}}
+	httpClient := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			server.SetProbeObserver(info.Tag, nil)
+		}
+		res, err := httpClient.Get("http://api.ip.sb/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if err != nil || string(body) != "local-fixture" {
+			t.Fatalf("local forwarded traffic: %q %v", body, err)
+		}
+	}
+	got := collector.Snapshot(0)
+	if len(got) != 1 || got[0].UID != 7 || got[0].Target != "api.ip.sb" || got[0].TargetSource != "requested" {
+		t.Fatalf("unexpected captured evidence: %#v", got)
+	}
+}

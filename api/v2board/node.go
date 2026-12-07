@@ -74,10 +74,11 @@ type Route struct {
 }
 
 type BaseConfig struct {
-	PushInterval           any `json:"push_interval"`
-	PullInterval           any `json:"pull_interval"`
-	DeviceOnlineMinTraffic int `json:"device_online_min_traffic"`
-	NodeReportMinTraffic   int `json:"node_report_min_traffic"`
+	PushInterval            any  `json:"push_interval"`
+	PullInterval            any  `json:"pull_interval"`
+	DeviceOnlineMinTraffic  int  `json:"device_online_min_traffic"`
+	NodeReportMinTraffic    int  `json:"node_report_min_traffic"`
+	ProbeObservationEnabled bool `json:"insider_probe_observe"`
 }
 
 type TlsSettings struct {

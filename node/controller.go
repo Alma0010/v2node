@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
+	"github.com/wyx2685/v2node/common/probeaudit"
 	"github.com/wyx2685/v2node/common/task"
 	"github.com/wyx2685/v2node/common/trafficjournal"
 	"github.com/wyx2685/v2node/conf"
@@ -31,6 +33,10 @@ type Controller struct {
 	trafficMu               sync.Mutex
 	trafficJournal          *trafficjournal.Journal
 	trafficStopped          bool
+	probeCollector          *probeaudit.Collector
+	probeCancel             context.CancelFunc
+	probeWait               sync.WaitGroup
+	probeUnresolved         atomic.Uint64
 	syncMu                  sync.Mutex
 	closed                  bool
 }
@@ -120,12 +126,22 @@ func (c *Controller) Start(x *core.V2Core) (startErr error) {
 	c.apiClient.CommitUserList(userUpdate)
 	log.WithField("tag", c.tag).Infof("Added %d new users", added)
 	c.info = node
+	if node.Common.BaseConfig != nil && node.Common.BaseConfig.ProbeObservationEnabled {
+		if err := c.startProbeObservation(); err != nil {
+			log.WithFields(log.Fields{"tag": c.tag, "err": err}).Warn("Probe observation unavailable")
+		}
+	}
 	c.startTasks(node)
 	return nil
 }
 
 // Close implement the Close() function of the service interface
 func (c *Controller) Close() error {
+	if c.probeCancel != nil {
+		c.probeCancel()
+		c.probeWait.Wait()
+		c.server.SetProbeObserver(c.tag, nil)
+	}
 	if c.nodeInfoMonitorPeriodic != nil {
 		c.nodeInfoMonitorPeriodic.Close()
 	}

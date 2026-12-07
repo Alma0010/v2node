@@ -65,16 +65,22 @@ v2node update && v2node update_shell
 | --- | --- |
 | 使用反代更新 | `v2node update --proxy && v2node update_shell --proxy` |
 | 使用直連更新 | `v2node update --direct && v2node update_shell --direct` |
-| 更新至指定版本 | `v2node update v0.4.11 --proxy && v2node update_shell --proxy` |
+| 更新至指定版本 | `v2node update v0.4.12 --proxy && v2node update_shell --proxy` |
 | 只更新管理腳本 | `v2node update_shell` |
 
 版本號請使用本倉庫 [Releases](https://github.com/Alma0010/v2node/releases) 中實際存在的版本。若需要重新安裝指定版本，使用上方下載的目前安裝腳本：
 
 ```bash
-bash /tmp/v2node-install.sh v0.4.11 --proxy && v2node update_shell --proxy
+bash /tmp/v2node-install.sh v0.4.12 --proxy && v2node update_shell --proxy
 ```
 
 安裝時，管理腳本會先從對應的 Release 標籤下載，並自動修復舊版更新問題；`update_shell` 再同步 `main` 的維護修正。v0.4.9 已包含 Alpine／OpenRC 與 GeoIP／Geosite 安裝修正；從 v0.4.8 重新安裝時，請使用本文開頭的目前安裝腳本。
+
+### v0.4.12 更新
+
+- 新增可由相容面板選擇啟用的測活目標觀察，預設關閉；節點只上報少量指定目標的連線元資料，不記錄流量內容。
+- 觀察上報與流量計費分開，回執遺失時使用相同觀察 ID 重送。記憶體佇列有上限，滿載或重啟可能遺失部分觀察資料。
+- 這些線索只供人工核查，不代表已確認內鬼；尚不提供外層 TLS 指紋或根據觀察自動封禁。
 
 ### v0.4.11 更新
 
@@ -154,6 +160,12 @@ bash /tmp/v2node-install.sh v0.4.11 --proxy && v2node update_shell --proxy
 Linux 預設目錄為 `/var/lib/v2node/traffic`。可在對應 `Nodes` 項目設定 `"TrafficCacheDir": "/path/to/traffic"`；目錄須可寫入並保留於重啟後。自訂目錄也應避開卸載時會刪除的 `/etc/v2node`。批次按面板網址及節點 ID 分開，變更網址或 ID 前應先檢查舊目錄是否還有待報資料。檔案包含使用者 ID 和流量，請限制存取及妥善備份。
 
 正常停止時會保存尚未上報的計數；突然斷電或強制終止時，最後一次落盤之後仍在記憶體的流量可能遺失。磁碟滿或無法寫入時，節點會記錄錯誤並保留記憶體計數，需盡快修復磁碟問題。
+
+### 測活行為觀察
+
+支援觀察協議的面板可選擇下發開關。開啟後，節點只針對少量公共測試目標記錄連線發起的帳號 ID、來源 IP、目標和時間，交由面板合併 120 秒窗口；它不會讀取流量內容，也不會自行封禁帳號。佇列最多 8192 筆，重啟可能遺失待報資料，滿時會在日誌報告丟棄。
+
+公共測試網站也可能由正常用戶使用；客戶端提供的目標或嗅探域名不能證明連線成功或目的端真實身分。本版不識別外層 TLS 指紋，也沒有圖中專用回顯地址的可信清單。舊面板沒有開關時不啟用採集；開關改變時節點依原有配置更新機制重載。
 
 ### AnyTLS 內建 404
 

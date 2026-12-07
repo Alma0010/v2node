@@ -79,6 +79,21 @@ func (vc *V2Core) GetUserTrafficSlice(tag string, mintraffic int) ([]panel.UserT
 	return vc.CollectUserTraffic(tag, mintraffic, nil)
 }
 
+// ResolveProbeUser maps a node-local authenticated user tag to the panel ID.
+// Retired mappings preserve observations collected just before a user refresh.
+func (vc *V2Core) ResolveProbeUser(user string) int {
+	// Observation is best-effort: a user refresh must never hold proxy traffic
+	// waiting for the user map lock.
+	if !vc.users.mapLock.TryRLock() {
+		return 0
+	}
+	defer vc.users.mapLock.RUnlock()
+	if id := vc.users.uidMap[user]; id > 0 {
+		return id
+	}
+	return vc.users.retiredUID[user]
+}
+
 // CollectUserTraffic acknowledges counters only after persist succeeds.
 func (vc *V2Core) CollectUserTraffic(tag string, mintraffic int, persist func([]panel.UserTraffic) error) ([]panel.UserTraffic, error) {
 	type snapshot struct {

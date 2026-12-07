@@ -100,13 +100,35 @@ func (r *cachedReader) Interrupt() {
 
 // DefaultDispatcher is a default implementation of Dispatcher.
 type DefaultDispatcher struct {
-	ohm          outbound.Manager
-	router       routing.Router
-	policy       policy.Manager
-	stats        stats.Manager
-	fdns         dns.FakeDNSEngine
-	Counter      sync.Map
-	LinkManagers sync.Map // map[string]*LinkManager
+	ohm            outbound.Manager
+	router         routing.Router
+	policy         policy.Manager
+	stats          stats.Manager
+	fdns           dns.FakeDNSEngine
+	Counter        sync.Map
+	LinkManagers   sync.Map // map[string]*LinkManager
+	ProbeObservers sync.Map // map[string]func(user, source, target, sniffed, network string, port uint16, at time.Time)
+}
+
+func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.Destination, sniffed string) {
+	inbound := session.InboundFromContext(ctx)
+	if inbound == nil || inbound.User == nil || inbound.Source.Address == nil || destination.Address == nil {
+		return
+	}
+	observer, ok := d.ProbeObservers.Load(inbound.Tag)
+	if !ok {
+		return
+	}
+	observer.(func(string, string, string, string, string, uint16, time.Time))(
+		inbound.User.Email, probeAddress(inbound.Source.Address), probeAddress(destination.Address), sniffed,
+		destination.Network.SystemString(), uint16(destination.Port), time.Now())
+}
+
+func probeAddress(address net.Address) string {
+	if address.Family().IsIP() {
+		return address.IP().String()
+	}
+	return address.Domain()
 }
 
 func init() {
@@ -295,6 +317,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 		return nil, err
 	}
 	if !sniffingRequest.Enabled {
+		d.observeProbe(ctx, destination, "")
 		go d.routedDispatch(ctx, outbound, destination)
 	} else {
 		go func() {
@@ -306,6 +329,11 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 			if err == nil {
 				content.Protocol = result.Protocol()
 			}
+			sniffed := ""
+			if err == nil {
+				sniffed = result.Domain()
+			}
+			d.observeProbe(ctx, ob.OriginalTarget, sniffed)
 			if err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
 				domain := result.Domain()
 				errors.LogInfo(ctx, "sniffed domain: ", domain)
@@ -416,6 +444,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 
 	sniffingRequest := content.SniffingRequest
 	if !sniffingRequest.Enabled {
+		d.observeProbe(ctx, destination, "")
 		d.routedDispatch(ctx, outbound, destination)
 	} else {
 		cReader := &cachedReader{
@@ -426,6 +455,11 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 		if err == nil {
 			content.Protocol = result.Protocol()
 		}
+		sniffed := ""
+		if err == nil {
+			sniffed = result.Domain()
+		}
+		d.observeProbe(ctx, ob.OriginalTarget, sniffed)
 		if err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
 			domain := result.Domain()
 			errors.LogInfo(ctx, "sniffed domain: ", domain)
