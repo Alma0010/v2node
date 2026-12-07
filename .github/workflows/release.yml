@@ -68,6 +68,7 @@ jobs:
         run: |
           go test ./... github.com/xtls/xray-core/proxy/anytls github.com/xtls/xray-core/proxy/shadowsocks github.com/xtls/xray-core/proxy/shadowsocks_2022
           go test -race github.com/xtls/xray-core/proxy/shadowsocks github.com/xtls/xray-core/proxy/shadowsocks_2022 -run 'TestInboundSaltScopedByKey|TestAuthenticatedSessionAdmission|TestInvalidAESDoesNotAllocateOrRefresh'
+          go test -race ./api/v2board -run '^TestPanel'
       - name: Check Go code
         run: go vet ./...
       - name: Test installation and download routes

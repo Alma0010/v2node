@@ -32,7 +32,10 @@ type Client struct {
 }
 
 func New(c *conf.NodeConfig) (*Client, error) {
+	fallback := &panelFallbackState{}
+	panelTransport := newPanelFallbackTransport(http.DefaultTransport.(*http.Transport), fallback)
 	client := resty.New()
+	client.SetTransport(panelTransport)
 	retryCount := conf.DefaultNodeRetryCount
 	if c.RetryCount != nil {
 		retryCount = *c.RetryCount
@@ -60,6 +63,7 @@ func New(c *conf.NodeConfig) (*Client, error) {
 		"token":     c.Key,
 	})
 	trafficClient := resty.New()
+	trafficClient.SetTransport(panelTransport)
 	trafficClient.SetBaseURL(c.APIHost)
 	trafficClient.SetHeader("User-Agent", fmt.Sprintf("v2node go-resty/%s (https://github.com/go-resty/resty)", resty.Version))
 	trafficClient.SetQueryParams(map[string]string{
@@ -85,7 +89,7 @@ func New(c *conf.NodeConfig) (*Client, error) {
 	transport.MaxIdleConnsPerHost = 2
 	transport.MaxConnsPerHost = 2
 	transport.IdleConnTimeout = 60 * time.Second
-	evidenceClient.SetTransport(transport)
+	evidenceClient.SetTransport(newPanelFallbackTransport(transport, fallback))
 	return &Client{
 		client:               client,
 		trafficClient:        trafficClient,
