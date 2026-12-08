@@ -73,6 +73,61 @@ func TestProbeReportRetryRetainsIdentityAndDoesNotAffectTraffic(t *testing.T) {
 	}
 }
 
+func TestProbeFingerprintRequiresCurrentPanelCapability(t *testing.T) {
+	var requests [][]map[string]json.RawMessage
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Observations []map[string]json.RawMessage `json:"observations"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		requests = append(requests, body.Observations)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": true, "probe_version": 1, "batch_id": r.Header.Get("X-V2Node-Probe-Batch")})
+	}))
+	defer server.Close()
+	api, err := panel.New(&conf.NodeConfig{APIHost: server.URL, NodeID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector, err := probeaudit.New(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Controller{apiClient: api, probeCollector: collector}
+	meta := probeaudit.Metadata{TLSConnectionID: strings.Repeat("a", 32), TLSHelloHash: strings.Repeat("b", 64),
+		ClientName: "present", AnyTLS0011: true, OuterJA4Match: true, InnerJA4Match: true}
+	legacy := meta
+	legacy.AnyTLS0011, legacy.OuterJA4Match, legacy.InnerJA4Match = false, false, false
+	collector.ObserveWithMetadata(7, "192.0.2.1", "api.ip.sb", "", "tcp", 443, time.Now(), legacy)
+	collector.ObserveFingerprint(7, "192.0.2.1", time.Now(), meta)
+	if err := c.reportProbeObservations(context.Background()); err != nil || len(requests) != 1 || len(requests[0]) != 1 {
+		t.Fatalf("legacy panel received incompatible samples: requests=%v err=%v", requests, err)
+	}
+	for _, key := range []string{"anytls_0011", "outer_ja4_match", "inner_ja4_match"} {
+		if _, exists := requests[0][0][key]; exists {
+			t.Fatalf("legacy request included %s", key)
+		}
+	}
+	c.probeFingerprintEnabled.Store(true)
+	meta.TLSConnectionID = strings.Repeat("c", 32)
+	collector.ObserveFingerprint(7, "192.0.2.1", time.Now(), meta)
+	if err := c.reportProbeObservations(context.Background()); err != nil || len(requests) != 2 || len(requests[1]) != 1 {
+		t.Fatalf("capable panel did not receive fingerprint: requests=%v err=%v", requests, err)
+	}
+	for _, key := range []string{"anytls_0011", "outer_ja4_match", "inner_ja4_match"} {
+		if string(requests[1][0][key]) != "true" {
+			t.Fatalf("capable request did not include %s", key)
+		}
+	}
+	meta.TLSConnectionID = strings.Repeat("d", 32)
+	collector.ObserveFingerprint(7, "192.0.2.1", time.Now(), meta)
+	c.probeFingerprintEnabled.Store(false)
+	if err := c.reportProbeObservations(context.Background()); err != nil || len(requests) != 2 || len(collector.Snapshot(0)) != 0 {
+		t.Fatalf("withdrawn capability retained incompatible samples: requests=%v err=%v", requests, err)
+	}
+}
+
 func TestActualPHPProbeEndpointDeduplicatesLostReply(t *testing.T) {
 	backend := os.Getenv("V2NODE_PROBE_PANEL_FIXTURE")
 	if backend == "" {

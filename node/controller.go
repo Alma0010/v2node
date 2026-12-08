@@ -38,6 +38,7 @@ type Controller struct {
 	probeReleaseHello       func()
 	probeWait               sync.WaitGroup
 	probeUnresolved         atomic.Uint64
+	probeFingerprintEnabled atomic.Bool
 	evidenceCancel          context.CancelFunc
 	evidenceWait            sync.WaitGroup
 	syncMu                  sync.Mutex

@@ -607,6 +607,8 @@ github.com/Alma0010/Xray-core v0.0.0-20261206152206-14ddf61f5094 h1:06hYzcyKRxur
 github.com/Alma0010/Xray-core v0.0.0-20261206152206-14ddf61f5094/go.mod h1:YxR4lNkcOZvyTVjjcjWpkwXUCAeUJqQdBwZKWpd+RgQ=
 github.com/Alma0010/Xray-core v0.0.0-20261207142817-561d9893125f h1:qasbyvtp+Eq7SbZhdHyhZGvl5LileRmKIEu2ltmlpbo=
 github.com/Alma0010/Xray-core v0.0.0-20261207142817-561d9893125f/go.mod h1:YxR4lNkcOZvyTVjjcjWpkwXUCAeUJqQdBwZKWpd+RgQ=
+github.com/Alma0010/Xray-core v0.0.0-20261208082133-b23dda68d3e2 h1:HT1qcaZdVlQ1hRJH8BA+YBHgmBLtpiyRlmt3gBKKcFw=
+github.com/Alma0010/Xray-core v0.0.0-20261208082133-b23dda68d3e2/go.mod h1:v+cKZspUlaj2ciLASv/quRqWDrV/wqkyfqLlvVhcFKQ=
 github.com/Azure/azure-sdk-for-go v68.0.0+incompatible h1:fcYLmCpyNYRnvJbPerq7U0hS+6+I79yEDJBqVNcqUzU=
 github.com/Azure/azure-sdk-for-go v68.0.0+incompatible/go.mod h1:9XXNKU+eRnpl9moKnB4QOLf1HestfXbmab5FXxiDBjc=
 github.com/Azure/azure-sdk-for-go/sdk/azcore v1.21.1 h1:jHb/wfvRikGdxMXYV3QG/SzUOPYN9KEUUuC0Yd0/vC0=
@@ -1327,6 +1329,8 @@ github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138 h1:YohuNPT/1k3VcTh
 github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138/go.mod h1:TXQg5tfSy+bUjnhT5728j5j/MBj7keIYqqZ1+8k/ui8=
 github.com/libp2p/go-netroute v0.2.1 h1:V8kVrpD8GK0Riv15/7VN6RbUQ3URNZVosw7H2v9tksU=
 github.com/libp2p/go-netroute v0.2.1/go.mod h1:hraioZr0fhBjG0ZRXJJ6Zj2IVEVNx6tDTFQfSmcq7mQ=
+github.com/lingulingo/tlsprint v1.0.9 h1:mBRbwPbeDpPdo5lUWPZ+RIUGufXI/u9QqSh7xZYnCqU=
+github.com/lingulingo/tlsprint v1.0.9/go.mod h1:lJjVArOzjCfNmzWhF17gssX22SzKFk5FN1SGuhQhvwg=
 github.com/linode/linodego v1.68.0 h1:lAsXuHm/cwQT3KCbVpMGtRiH8IpQl4hUuBOXpqkuNwo=
 github.com/linode/linodego v1.68.0/go.mod h1:X7nmTNq1GmZT4bG6w9aiuVrOnhVxYaywrzxM+buC/qU=
 github.com/liquidweb/go-lwApi v0.0.0-20190605172801-52a4864d2738/go.mod h1:0sYF9rMXb0vlG+4SzdiGMXHheCZxjguMq+Zb4S2BfBs=

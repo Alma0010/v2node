@@ -10,6 +10,7 @@ require (
 	github.com/go-resty/resty/v2 v2.17.2
 	github.com/gofrs/flock v0.13.0
 	github.com/juju/ratelimit v1.0.2
+	github.com/lingulingo/tlsprint v1.0.9
 	github.com/sirupsen/logrus v1.10.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
@@ -258,5 +259,5 @@ require (
 
 replace (
 	github.com/xtls/reality => github.com/wyx2685/REALITY v0.0.0-20261102081311-25ea3c0fa255
-	github.com/xtls/xray-core v1.261031.0 => github.com/Alma0010/Xray-core v0.0.0-20261207142817-561d9893125f
+	github.com/xtls/xray-core v1.261031.0 => github.com/Alma0010/Xray-core v0.0.0-20261208082133-b23dda68d3e2
 )

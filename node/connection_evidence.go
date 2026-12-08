@@ -66,9 +66,13 @@ func (c *Controller) startConnectionEvidenceControl() {
 					c.server.SetEvidenceObserver(c.tag, nil)
 					collector.Pause(time.Now())
 				}
+				if time.Since(lastSuccess) > 5*time.Minute {
+					c.probeFingerprintEnabled.Store(false)
+				}
 				return
 			}
 			lastSuccess = time.Now()
+			c.probeFingerprintEnabled.Store(policy.ProbeFingerprintVersion == 1)
 			if !policy.Enabled {
 				c.server.SetEvidenceObserver(c.tag, nil)
 				collector = nil

@@ -117,7 +117,26 @@ type DefaultDispatcher struct {
 type ProbeObserver func(user, source, target, sniffed, network string, port uint16, at time.Time, meta probeaudit.Metadata)
 type EvidenceObserver func(user, source string, sourcePort uint16, target, sniffed, network string, targetPort uint16, at time.Time)
 
-func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.Destination, sniffed string) {
+func (d *DefaultDispatcher) probeInnerCandidate(ctx context.Context) bool {
+	inbound := session.InboundFromContext(ctx)
+	if inbound == nil || inbound.User == nil {
+		return false
+	}
+	if _, ok := d.ProbeObservers.Load(inbound.Tag); !ok {
+		return false
+	}
+	content := session.ContentFromContext(ctx)
+	if content == nil || content.Attribute("probe_anytls_client_0011") != "match" {
+		return false
+	}
+	if conn, ok := stat.TryUnwrapStatsConn(inbound.Conn).(*xtls.Conn); ok {
+		fingerprint, available := conn.ProbeJA4()
+		return available && fingerprint == probeaudit.ExampleOuterJA4
+	}
+	return false
+}
+
+func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.Destination, sniffed string, innerMatch bool) {
 	inbound := session.InboundFromContext(ctx)
 	if inbound == nil || inbound.User == nil || inbound.Source.Address == nil || destination.Address == nil {
 		return
@@ -138,16 +157,22 @@ func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.De
 		if status := content.Attribute("probe_anytls_client_name"); status == "present" || status == "absent" {
 			meta.ClientName = status
 		}
+		meta.AnyTLS0011 = content.Attribute("probe_anytls_client_0011") == "match"
 	}
-	if !selected && meta.ClientName != "absent" {
+	if !selected && meta.ClientName != "absent" && !innerMatch {
 		return
 	}
 	if conn, ok := stat.TryUnwrapStatsConn(inbound.Conn).(*xtls.Conn); ok {
 		if hello, available := conn.ProbeHello(); available {
 			meta.TLSConnectionID, meta.TLSHelloHash, meta.TLSHelloLimited = hello.ConnectionID, hello.Fingerprint, hello.Truncated
 		}
+		if meta.AnyTLS0011 {
+			fingerprint, available := conn.ProbeJA4()
+			meta.OuterJA4Match = available && fingerprint == probeaudit.ExampleOuterJA4
+			meta.InnerJA4Match = meta.OuterJA4Match && innerMatch
+		}
 	}
-	if !selected && (meta.TLSConnectionID == "" || meta.TLSHelloHash == "") {
+	if !selected && ((meta.ClientName != "absent" && !meta.TripleMatch()) || meta.TLSConnectionID == "" || meta.TLSHelloHash == "") {
 		return
 	}
 	observer.(ProbeObserver)(
@@ -348,7 +373,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 		return nil, err
 	}
 	if !sniffingRequest.Enabled {
-		d.observeProbe(ctx, destination, "")
+		d.observeProbe(ctx, destination, "", false)
 		go d.routedDispatch(ctx, outbound, destination)
 	} else {
 		go func() {
@@ -356,7 +381,12 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 				reader: outbound.Reader.(*pipe.Reader),
 			}
 			outbound.Reader = cReader
-			result, err := sniffer(ctx, cReader, sniffingRequest.MetadataOnly, destination.Network)
+			innerMatch := false
+			var innerMatchPtr *bool
+			if destination.Network == net.Network_TCP && d.probeInnerCandidate(ctx) {
+				innerMatchPtr = &innerMatch
+			}
+			result, err := sniffer(ctx, cReader, sniffingRequest.MetadataOnly, destination.Network, innerMatchPtr)
 			if err == nil {
 				content.Protocol = result.Protocol()
 			}
@@ -364,7 +394,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 			if err == nil {
 				sniffed = result.Domain()
 			}
-			d.observeProbe(ctx, ob.OriginalTarget, sniffed)
+			d.observeProbe(ctx, ob.OriginalTarget, sniffed, innerMatch)
 			if err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
 				domain := result.Domain()
 				errors.LogInfo(ctx, "sniffed domain: ", domain)
@@ -475,14 +505,19 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 
 	sniffingRequest := content.SniffingRequest
 	if !sniffingRequest.Enabled {
-		d.observeProbe(ctx, destination, "")
+		d.observeProbe(ctx, destination, "", false)
 		d.routedDispatch(ctx, outbound, destination)
 	} else {
 		cReader := &cachedReader{
 			reader: outbound.Reader.(buf.TimeoutReader),
 		}
 		outbound.Reader = cReader
-		result, err := sniffer(ctx, cReader, sniffingRequest.MetadataOnly, destination.Network)
+		innerMatch := false
+		var innerMatchPtr *bool
+		if destination.Network == net.Network_TCP && d.probeInnerCandidate(ctx) {
+			innerMatchPtr = &innerMatch
+		}
+		result, err := sniffer(ctx, cReader, sniffingRequest.MetadataOnly, destination.Network, innerMatchPtr)
 		if err == nil {
 			content.Protocol = result.Protocol()
 		}
@@ -490,7 +525,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 		if err == nil {
 			sniffed = result.Domain()
 		}
-		d.observeProbe(ctx, ob.OriginalTarget, sniffed)
+		d.observeProbe(ctx, ob.OriginalTarget, sniffed, innerMatch)
 		if err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
 			domain := result.Domain()
 			errors.LogInfo(ctx, "sniffed domain: ", domain)
@@ -515,7 +550,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 	return nil
 }
 
-func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network) (SniffResult, error) {
+func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network, innerMatch *bool) (SniffResult, error) {
 	payload := buf.NewWithSize(32767)
 	defer payload.Release()
 
@@ -544,6 +579,9 @@ func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, netw
 				cacheDeadline -= cachingTimeElapsed
 
 				if !payload.IsEmpty() {
+					if innerMatch != nil && !*innerMatch {
+						*innerMatch = probeaudit.MatchInnerJA4(payload.Bytes())
+					}
 					result, err := sniffer.Sniff(ctx, payload.Bytes(), network)
 					switch err {
 					case common.ErrNoClue: // No Clue: protocol not matches, and sniffer cannot determine whether there will be a match or not

@@ -26,7 +26,10 @@ func (c *Controller) startProbeObservation() error {
 	}
 	c.server.SetProbeObserver(c.tag, func(user, source, requested, sniffed, network string, port uint16, at time.Time, meta probeaudit.Metadata) {
 		selected := probeaudit.Selected(requested, sniffed, port)
-		if !selected && (meta.ClientName != "absent" || meta.TLSConnectionID == "" || meta.TLSHelloHash == "") {
+		if !c.probeFingerprintEnabled.Load() {
+			meta.AnyTLS0011, meta.OuterJA4Match, meta.InnerJA4Match = false, false, false
+		}
+		if !selected && ((meta.ClientName != "absent" && !meta.TripleMatch()) || meta.TLSConnectionID == "" || meta.TLSHelloHash == "") {
 			return
 		}
 		uid := c.server.ResolveProbeUser(user)
@@ -80,6 +83,9 @@ func (c *Controller) reportProbeObservations(ctx context.Context) error {
 		observations := make([]panel.ProbeObservation, 0, len(samples))
 		h := sha256.New()
 		for _, sample := range samples {
+			if !c.probeFingerprintEnabled.Load() && (sample.Metadata.AnyTLS0011 || sample.Metadata.OuterJA4Match || sample.Metadata.InnerJA4Match) {
+				continue
+			}
 			_, _ = h.Write([]byte(sample.ID + "\n"))
 			observations = append(observations, panel.ProbeObservation{
 				ID: sample.ID, UID: sample.UID, SourceIP: sample.SourceIP, Target: sample.Target,
@@ -88,6 +94,8 @@ func (c *Controller) reportProbeObservations(ctx context.Context) error {
 				ObservedAtMS:    sample.ObservedAtMS,
 				TLSConnectionID: sample.Metadata.TLSConnectionID, TLSHelloHash: sample.Metadata.TLSHelloHash,
 				TLSHelloLimited: sample.Metadata.TLSHelloLimited, ClientName: sample.Metadata.ClientName,
+				AnyTLS0011: sample.Metadata.AnyTLS0011, OuterJA4Match: sample.Metadata.OuterJA4Match,
+				InnerJA4Match: sample.Metadata.InnerJA4Match,
 			})
 		}
 		if len(observations) > 0 {

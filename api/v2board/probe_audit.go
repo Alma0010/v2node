@@ -22,6 +22,9 @@ type ProbeObservation struct {
 	TLSHelloHash    string `json:"tls_hello_hash,omitempty"`
 	TLSHelloLimited bool   `json:"tls_hello_limited,omitempty"`
 	ClientName      string `json:"client_name,omitempty"`
+	AnyTLS0011      bool   `json:"anytls_0011,omitempty"`
+	OuterJA4Match   bool   `json:"outer_ja4_match,omitempty"`
+	InnerJA4Match   bool   `json:"inner_ja4_match,omitempty"`
 }
 
 func (c *Client) ReportProbeObservations(ctx context.Context, batchID string, observations []ProbeObservation) error {

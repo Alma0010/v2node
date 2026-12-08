@@ -10,9 +10,10 @@ import (
 )
 
 type ConnectionEvidencePolicy struct {
-	Version int    `json:"version"`
-	Enabled bool   `json:"enabled"`
-	Ticket  string `json:"ticket"`
+	Version                 int    `json:"version"`
+	Enabled                 bool   `json:"enabled"`
+	Ticket                  string `json:"ticket"`
+	ProbeFingerprintVersion int    `json:"probe_fingerprint_version,omitempty"`
 }
 
 // Evidence policy is separate from node configuration, so enabling it does

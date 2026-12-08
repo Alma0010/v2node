@@ -35,6 +35,13 @@ type Metadata struct {
 	TLSHelloHash    string
 	TLSHelloLimited bool
 	ClientName      string // present, absent, or unknown; never the raw name
+	AnyTLS0011      bool
+	OuterJA4Match   bool
+	InnerJA4Match   bool
+}
+
+func (m Metadata) TripleMatch() bool {
+	return m.AnyTLS0011 && m.OuterJA4Match && m.InnerJA4Match
 }
 
 type Sample struct {
@@ -161,9 +168,10 @@ func (c *Collector) ObserveWithMetadata(uid int, sourceIP, requestedHost, sniffe
 }
 
 // ObserveFingerprint records one metadata-only sample per outer TLS connection
-// when the AnyTLS client omitted its name. It never retains an unrelated target.
+// when the AnyTLS client omitted its name or the example's three signals match.
+// It never retains an unrelated target.
 func (c *Collector) ObserveFingerprint(uid int, sourceIP string, at time.Time, meta Metadata) {
-	if uid <= 0 || meta.ClientName != "absent" || len(meta.TLSConnectionID) != 32 || len(meta.TLSHelloHash) != 64 {
+	if uid <= 0 || (meta.ClientName != "absent" && !meta.TripleMatch()) || len(meta.TLSConnectionID) != 32 || len(meta.TLSHelloHash) != 64 {
 		return
 	}
 	if _, err := hex.DecodeString(meta.TLSConnectionID); err != nil {
