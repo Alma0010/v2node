@@ -39,6 +39,7 @@ type Controller struct {
 	probeWait               sync.WaitGroup
 	probeUnresolved         atomic.Uint64
 	probeFingerprintEnabled atomic.Bool
+	probePolicy             atomic.Pointer[probeaudit.Policy]
 	evidenceCancel          context.CancelFunc
 	evidenceWait            sync.WaitGroup
 	syncMu                  sync.Mutex
@@ -155,6 +156,7 @@ func (c *Controller) Close() error {
 		c.probeCancel()
 		c.probeWait.Wait()
 		c.server.SetProbeObserver(c.tag, nil)
+		c.server.SetProbePolicy(c.tag, nil)
 		if c.probeReleaseHello != nil {
 			c.probeReleaseHello()
 		}

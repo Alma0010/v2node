@@ -8,7 +8,9 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	panel "github.com/wyx2685/v2node/api/v2board"
 	"github.com/wyx2685/v2node/common/evidencelog"
+	"github.com/wyx2685/v2node/common/probeaudit"
 )
 
 const evidenceQueueLimit = 8192
@@ -19,6 +21,21 @@ type evidenceBatch struct {
 	body    []byte
 	records []evidencelog.Record
 	stats   evidencelog.Stats
+}
+
+func (c *Controller) applyProbePolicy(policy panel.ConnectionEvidencePolicy) {
+	c.probeFingerprintEnabled.Store(policy.ProbeFingerprintVersion == 1)
+	if policy.ProbePolicy != nil && policy.ProbeFingerprintVersion == 1 {
+		compiled, err := probeaudit.CompilePolicy(*policy.ProbePolicy)
+		if err != nil {
+			log.WithField("tag", c.tag).Warn("Invalid probe policy; retaining previous policy")
+		} else {
+			c.probePolicy.Store(compiled)
+		}
+	} else if !policy.ProbePolicyUnavailable || policy.ProbeFingerprintVersion != 1 {
+		// Older or disabled panels retain the legacy, bounded behavior.
+		c.probePolicy.Store(nil)
+	}
 }
 
 func makeEvidenceBatch(c *evidencelog.Collector, records []evidencelog.Record) (*evidenceBatch, error) {
@@ -72,7 +89,7 @@ func (c *Controller) startConnectionEvidenceControl() {
 				return
 			}
 			lastSuccess = time.Now()
-			c.probeFingerprintEnabled.Store(policy.ProbeFingerprintVersion == 1)
+			c.applyProbePolicy(policy)
 			if !policy.Enabled {
 				c.server.SetEvidenceObserver(c.tag, nil)
 				collector = nil

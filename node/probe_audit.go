@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -14,6 +15,7 @@ import (
 
 const probeQueueLimit = 8192
 const probeBatchLimit = 128
+const probeBatchByteLimit = 120 * 1024
 
 func (c *Controller) startProbeObservation() error {
 	collector, err := probeaudit.New(probeQueueLimit)
@@ -24,12 +26,22 @@ func (c *Controller) startProbeObservation() error {
 	if c.info.Common.ServerPort > 0 && c.info.Common.ServerPort <= 65535 {
 		c.probeReleaseHello = xtls.AcquireProbeHelloPort(uint16(c.info.Common.ServerPort))
 	}
+	c.server.SetProbePolicy(c.tag, func() *probeaudit.Policy {
+		if !c.probeFingerprintEnabled.Load() {
+			return nil
+		}
+		return c.probePolicy.Load()
+	})
 	c.server.SetProbeObserver(c.tag, func(user, source, requested, sniffed, network string, port uint16, at time.Time, meta probeaudit.Metadata) {
 		selected := probeaudit.Selected(requested, sniffed, port)
+		if meta.Policy != nil {
+			host, _ := meta.Policy.Target(requested, sniffed, port)
+			selected = host != ""
+		}
 		if !c.probeFingerprintEnabled.Load() {
 			meta.AnyTLS0011, meta.OuterJA4Match, meta.InnerJA4Match = false, false, false
 		}
-		if !selected && ((meta.ClientName != "absent" && !meta.TripleMatch()) || meta.TLSConnectionID == "" || meta.TLSHelloHash == "") {
+		if !selected && ((meta.ClientName != "absent" && !meta.TripleMatch() && len(meta.MatchedRules) == 0) || meta.TLSConnectionID == "" || meta.TLSHelloHash == "") {
 			return
 		}
 		uid := c.server.ResolveProbeUser(user)
@@ -82,12 +94,18 @@ func (c *Controller) reportProbeObservations(ctx context.Context) error {
 		}
 		observations := make([]panel.ProbeObservation, 0, len(samples))
 		h := sha256.New()
-		for _, sample := range samples {
-			if !c.probeFingerprintEnabled.Load() && (sample.Metadata.AnyTLS0011 || sample.Metadata.OuterJA4Match || sample.Metadata.InnerJA4Match) {
+		consumed, encodedBytes := 0, len(`{"observations":[]}`)
+		for index, sample := range samples {
+			if sample.Metadata.Policy != nil && c.probePolicy.Load() == nil {
+				// A downgraded or disabled panel cannot accept new target data.
+				consumed = index + 1
 				continue
 			}
-			_, _ = h.Write([]byte(sample.ID + "\n"))
-			observations = append(observations, panel.ProbeObservation{
+			if !c.probeFingerprintEnabled.Load() && (sample.Metadata.AnyTLS0011 || sample.Metadata.OuterJA4Match || sample.Metadata.InnerJA4Match) {
+				consumed = index + 1
+				continue
+			}
+			observation := panel.ProbeObservation{
 				ID: sample.ID, UID: sample.UID, SourceIP: sample.SourceIP, Target: sample.Target,
 				TargetSource: sample.TargetSource, Network: sample.Network, Port: sample.Port,
 				RequestedByIP: sample.RequestedByIP, DestinationIP: sample.DestinationIP,
@@ -96,7 +114,26 @@ func (c *Controller) reportProbeObservations(ctx context.Context) error {
 				TLSHelloLimited: sample.Metadata.TLSHelloLimited, ClientName: sample.Metadata.ClientName,
 				AnyTLS0011: sample.Metadata.AnyTLS0011, OuterJA4Match: sample.Metadata.OuterJA4Match,
 				InnerJA4Match: sample.Metadata.InnerJA4Match,
-			})
+			}
+			if sample.Metadata.Policy != nil {
+				revision := sample.Metadata.Policy.Revision
+				observation.PolicyRevision = &revision
+				observation.ClientDigest = sample.Metadata.ClientDigest
+				observation.OuterJA4 = sample.Metadata.OuterJA4
+				observation.InnerJA4 = sample.Metadata.InnerJA4
+				observation.MatchedRules = sample.Metadata.MatchedRules
+			}
+			encoded, err := json.Marshal(observation)
+			if err != nil {
+				return err
+			}
+			if encodedBytes+len(encoded)+1 > probeBatchByteLimit && len(observations) > 0 {
+				break
+			}
+			encodedBytes += len(encoded) + 1
+			consumed = index + 1
+			_, _ = h.Write([]byte(sample.ID + "\n"))
+			observations = append(observations, observation)
 		}
 		if len(observations) > 0 {
 			batch := hex.EncodeToString(h.Sum(nil))
@@ -104,7 +141,7 @@ func (c *Controller) reportProbeObservations(ctx context.Context) error {
 				return err
 			}
 		}
-		if err := c.probeCollector.Acknowledge(samples); err != nil {
+		if err := c.probeCollector.Acknowledge(samples[:consumed]); err != nil {
 			return err
 		}
 	}

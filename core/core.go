@@ -6,6 +6,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
 	"github.com/wyx2685/v2node/common/counter"
+	"github.com/wyx2685/v2node/common/probeaudit"
 	"github.com/wyx2685/v2node/conf"
 	"github.com/wyx2685/v2node/core/app/dispatcher"
 	_ "github.com/wyx2685/v2node/core/distro/all"
@@ -64,6 +65,14 @@ func (v *V2Core) SetProbeObserver(tag string, observer dispatcher.ProbeObserver)
 		return
 	}
 	v.dispatcher.ProbeObservers.Store(tag, observer)
+}
+
+func (v *V2Core) SetProbePolicy(tag string, getPolicy func() *probeaudit.Policy) {
+	if getPolicy == nil {
+		v.dispatcher.ProbePolicies.Delete(tag)
+		return
+	}
+	v.dispatcher.ProbePolicies.Store(tag, getPolicy)
 }
 
 func New(config *conf.Conf) *V2Core {

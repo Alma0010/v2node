@@ -15,13 +15,22 @@ func MatchInnerJA4(payload []byte) bool {
 }
 
 func matchInnerJA4(payload []byte, expected string) bool {
+	fingerprint, ok := InnerJA4(payload)
+	return ok && fingerprint == expected
+}
+
+// InnerJA4 only reads a complete ClientHello already in the sniffer buffer.
+func InnerJA4(payload []byte) (string, bool) {
 	if len(payload) < 5 || payload[0] != 0x16 {
-		return false
+		return "", false
 	}
 	ch, _, err := hello.ParseRecord(payload)
 	if err != nil {
-		return false
+		return "", false
 	}
 	fingerprint, err := ja4.Compute(ch)
-	return err == nil && fingerprint.String() == expected
+	if err != nil {
+		return "", false
+	}
+	return fingerprint.String(), true
 }

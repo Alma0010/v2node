@@ -2,7 +2,9 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -128,6 +130,86 @@ func TestProbeFingerprintRequiresCurrentPanelCapability(t *testing.T) {
 	}
 }
 
+func TestProbeReportSplitsOversizeBatchWithoutLosingSamples(t *testing.T) {
+	var bodies, received int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if len(body) > probeBatchByteLimit {
+			t.Errorf("batch exceeded bound: %d", len(body))
+		}
+		var payload struct {
+			Observations []panel.ProbeObservation `json:"observations"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Error(err)
+		}
+		bodies++
+		received += len(payload.Observations)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": true, "probe_version": 1, "batch_id": r.Header.Get("X-V2Node-Probe-Batch")})
+	}))
+	defer server.Close()
+	api, err := panel.New(&conf.NodeConfig{APIHost: server.URL, NodeID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector, err := probeaudit.New(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)
+	policy, err := probeaudit.CompilePolicy(probeaudit.Policy{Version: 2, Revision: 9, Targets: []probeaudit.PolicyTarget{{Host: host}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 16)
+	for i := range ids {
+		ids[i] = strings.Repeat("r", 30) + fmt.Sprintf("%02d", i)
+	}
+	meta := probeaudit.Metadata{Policy: policy, ClientName: "present", ClientDigest: strings.Repeat("a", 64),
+		TLSConnectionID: strings.Repeat("b", 32), TLSHelloHash: strings.Repeat("c", 64),
+		OuterJA4: "t13d1312h2_aaaaaaaaaaaa_bbbbbbbbbbbb", InnerJA4: "t13d4312h1_cccccccccccc_dddddddddddd", MatchedRules: ids}
+	for i := 0; i < 128; i++ {
+		collector.ObserveWithMetadata(7, "2001:db8::1", host, "", "tcp", 443, time.Now(), meta)
+	}
+	c := &Controller{apiClient: api, probeCollector: collector}
+	c.probePolicy.Store(policy)
+	c.probeFingerprintEnabled.Store(true)
+	if err := c.reportProbeObservations(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if bodies < 2 || received != 128 || len(collector.Snapshot(0)) != 0 {
+		t.Fatalf("batch splitting lost observations: requests=%d received=%d queued=%d", bodies, received, len(collector.Snapshot(0)))
+	}
+}
+
+func TestProbePolicyUpdatesRetainOnlyValidSnapshots(t *testing.T) {
+	c := &Controller{}
+	policy := &probeaudit.Policy{Version: 2, Revision: 5, Targets: []probeaudit.PolicyTarget{{Host: "probe.example"}}}
+	c.applyProbePolicy(panel.ConnectionEvidencePolicy{ProbeFingerprintVersion: 1, ProbePolicy: policy})
+	if c.probePolicy.Load() == nil || c.probePolicy.Load().Revision != 5 {
+		t.Fatal("valid policy was not applied")
+	}
+	invalid := *policy
+	invalid.Version = 3
+	c.applyProbePolicy(panel.ConnectionEvidencePolicy{ProbeFingerprintVersion: 1, ProbePolicy: &invalid})
+	if c.probePolicy.Load().Revision != 5 {
+		t.Fatal("invalid policy replaced valid snapshot")
+	}
+	c.applyProbePolicy(panel.ConnectionEvidencePolicy{ProbeFingerprintVersion: 1, ProbePolicyUnavailable: true})
+	if c.probePolicy.Load() == nil || c.probePolicy.Load().Revision != 5 {
+		t.Fatal("temporary panel failure lost valid snapshot")
+	}
+	c.applyProbePolicy(panel.ConnectionEvidencePolicy{ProbeFingerprintVersion: 1})
+	if c.probePolicy.Load() != nil || !c.probeFingerprintEnabled.Load() {
+		t.Fatal("legacy panel did not restore legacy mode")
+	}
+	c.applyProbePolicy(panel.ConnectionEvidencePolicy{ProbeFingerprintVersion: 1, ProbePolicy: policy})
+	c.applyProbePolicy(panel.ConnectionEvidencePolicy{})
+	if c.probePolicy.Load() != nil || c.probeFingerprintEnabled.Load() {
+		t.Fatal("disabled panel did not withdraw capability")
+	}
+}
+
 func TestActualPHPProbeEndpointDeduplicatesLostReply(t *testing.T) {
 	backend := os.Getenv("V2NODE_PROBE_PANEL_FIXTURE")
 	if backend == "" {
@@ -222,6 +304,67 @@ func TestActualPHPProbeEndpointDeduplicatesLostReply(t *testing.T) {
 	if state.Windows != 1 || state.Evidence.Connections != 6 || state.Evidence.Nodes != 2 || state.Evidence.TLSSessions != 2 ||
 		state.Evidence.ClientNames.Absent != 1 || state.Evidence.ClientNames.Present != 1 {
 		t.Fatalf("actual PHP endpoint lost or duplicated observations: %+v", state)
+	}
+}
+
+func TestActualPHPDynamicPolicyAndReport(t *testing.T) {
+	backend := os.Getenv("V2NODE_PROBE_PANEL_FIXTURE")
+	if backend == "" {
+		t.Skip("set V2NODE_PROBE_PANEL_FIXTURE to the isolated loopback PHP fixture")
+	}
+	parsed, err := url.Parse(backend)
+	if err != nil || parsed.Scheme != "http" || net.ParseIP(parsed.Hostname()) == nil || !net.ParseIP(parsed.Hostname()).IsLoopback() {
+		t.Fatal("refusing a non-loopback PHP fixture")
+	}
+	api, err := panel.New(&conf.NodeConfig{APIHost: backend, NodeID: 3, Key: "fixture-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := api.GetConnectionEvidencePolicy(context.Background())
+	if err != nil || response.ProbeFingerprintVersion != 1 || response.ProbePolicy == nil {
+		t.Fatalf("dynamic policy was not negotiated: %#v %v", response, err)
+	}
+	policy, err := probeaudit.CompilePolicy(*response.ProbePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector, err := probeaudit.New(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("sing-anytls/0.0.11"))
+	meta := probeaudit.Metadata{Policy: policy, ClientName: "present", ClientDigest: fmt.Sprintf("%x", digest),
+		TLSConnectionID: strings.Repeat("a", 32), TLSHelloHash: strings.Repeat("b", 64),
+		OuterJA4: probeaudit.ExampleOuterJA4, InnerJA4: probeaudit.ExampleInnerJA4}
+	meta.MatchedRules = policy.Match(meta.ClientDigest, meta.OuterJA4, meta.InnerJA4)
+	collector.ObserveWithMetadata(7, "192.0.2.1", "api.ip.sb", "", "tcp", 443, time.Now(), meta)
+	c := &Controller{apiClient: api, probeCollector: collector}
+	c.probePolicy.Store(policy)
+	c.probeFingerprintEnabled.Store(true)
+	if err := c.reportProbeObservations(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stateResponse, err := http.Get(backend + "/fixture/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stateResponse.Body.Close()
+	var state struct {
+		Windows  int `json:"windows"`
+		Evidence struct {
+			MatchedRules []struct {
+				ID       string `json:"id"`
+				Revision int    `json:"revision"`
+			} `json:"matched_rules"`
+			Verdict string `json:"verdict"`
+		} `json:"evidence"`
+	}
+	if err := json.NewDecoder(stateResponse.Body).Decode(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Windows != 1 || state.Evidence.Verdict != "observation" || len(state.Evidence.MatchedRules) != 1 ||
+		state.Evidence.MatchedRules[0].ID != "example_anytls" || state.Evidence.MatchedRules[0].Revision != 0 {
+		t.Fatalf("panel failed to verify dynamic evidence: %#v", state)
 	}
 }
 

@@ -21,15 +21,15 @@ func TestConnectionEvidenceRequiresAuthenticatedInboundAndCanBeDisabled(t *testi
 		}
 	}))
 	dest := xnet.UDPDestination(xnet.ParseAddress("example.org"), 53)
-	d.observeProbe(context.Background(), dest, "", false)
+	d.observeProbe(context.Background(), dest, "", false, nil)
 	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: "node",
 		Source: xnet.TCPDestination(xnet.ParseAddress("2001:db8::1"), 54321), User: &protocol.MemoryUser{Email: "node|user"}})
-	d.observeProbe(ctx, dest, "", false)
+	d.observeProbe(ctx, dest, "", false, nil)
 	if calls != 1 {
 		t.Fatalf("authenticated observation count=%d", calls)
 	}
 	d.EvidenceObservers.Delete("node")
-	d.observeProbe(ctx, dest, "", false)
+	d.observeProbe(ctx, dest, "", false, nil)
 	if calls != 1 {
 		t.Fatal("disabled observer was called")
 	}

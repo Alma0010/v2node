@@ -100,7 +100,12 @@ func TestActualAnyTLSProbeObservationAndDisabledForwarding(t *testing.T) {
 	defer releaseHello()
 	observe := func(user, source, requested, sniffed, network string, port uint16, at time.Time, meta probeaudit.Metadata) {
 		uid := server.ResolveProbeUser(user)
-		if probeaudit.Selected(requested, sniffed, port) {
+		selected := probeaudit.Selected(requested, sniffed, port)
+		if meta.Policy != nil {
+			host, _ := meta.Policy.Target(requested, sniffed, port)
+			selected = host != ""
+		}
+		if selected {
 			collector.ObserveWithMetadata(uid, source, requested, sniffed, network, port, at, meta)
 		} else {
 			collector.ObserveFingerprint(uid, source, at, meta)
@@ -255,5 +260,86 @@ func TestActualAnyTLSProbeObservationAndDisabledForwarding(t *testing.T) {
 	if len(got) != 3 || got[2].TargetSource != "fingerprint_only" || got[2].Target != "" ||
 		got[2].DestinationIP != "" || got[2].Port != 0 || got[2].Metadata.TLSConnectionID != got[1].Metadata.TLSConnectionID {
 		t.Fatalf("unselected targets must yield one destination-free record per outer connection: %#v", got)
+	}
+
+	// A new target and a newly learned combination must take effect on an
+	// already established AnyTLS connection without restarting the proxy.
+	dynamic, err := probeaudit.CompilePolicy(probeaudit.Policy{Version: 2, Revision: 4,
+		Targets: []probeaudit.PolicyTarget{{Host: "dynamic.example", Echo: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetProbePolicy(info.Tag, func() *probeaudit.Policy { return dynamic })
+	manual, err = tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+		&tls.Config{RootCAs: roots, ServerName: "test.invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manual.Close()
+	_ = manual.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := manual.Write(append(auth[:], 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	writeFrame(4, 0, []byte("v=2\nclient=sing-anytls/0.0.11"))
+	if cmd, _ := readFrame(); cmd != 10 {
+		t.Fatalf("unexpected dynamic server settings command %d", cmd)
+	}
+	requestDynamic := func(stream uint32) {
+		writeFrame(1, stream, nil)
+		host := []byte("dynamic.example")
+		payload := append([]byte{3, byte(len(host))}, host...)
+		payload = append(payload, 0, 80)
+		payload = append(payload, []byte("GET / HTTP/1.1\r\nHost: dynamic.example\r\nConnection: close\r\n\r\n")...)
+		writeFrame(2, stream, payload)
+		var body []byte
+		for i := 0; i < 12 && !bytes.Contains(body, []byte("local-anytls-fixture")); i++ {
+			cmd, part := readFrame()
+			if cmd == 2 {
+				body = append(body, part...)
+			}
+		}
+		if !bytes.Contains(body, []byte("local-anytls-fixture")) {
+			t.Fatal("dynamic AnyTLS forwarding failed")
+		}
+	}
+	requestDynamic(1)
+	got = collector.Snapshot(0)
+	digest := sha256.Sum256([]byte("sing-anytls/0.0.11"))
+	if len(got) != 4 || got[3].Metadata.Policy == nil || got[3].Metadata.Policy.Revision != 4 ||
+		got[3].Metadata.ClientDigest != fmt.Sprintf("%x", digest) || got[3].Metadata.OuterJA4 == "" {
+		t.Fatalf("dynamic client and outer JA4 were not captured: %#v", got)
+	}
+	updated, err := probeaudit.CompilePolicy(probeaudit.Policy{Version: 2, Revision: 5,
+		Targets: []probeaudit.PolicyTarget{{Host: "dynamic.example", Echo: true}},
+		Rules:   []probeaudit.PolicyRule{{ID: "dynamic", ClientDigest: fmt.Sprintf("%x", digest), OuterJA4: got[3].Metadata.OuterJA4}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetProbePolicy(info.Tag, func() *probeaudit.Policy { return updated })
+	requestDynamic(2)
+	got = collector.Snapshot(0)
+	if len(got) != 5 || got[4].Metadata.Policy.Revision != 5 || len(got[4].Metadata.MatchedRules) != 1 ||
+		got[4].Metadata.MatchedRules[0] != "dynamic" || got[4].Metadata.TLSConnectionID != got[3].Metadata.TLSConnectionID {
+		t.Fatalf("updated rule did not match on the same connection: %#v", got)
+	}
+	_ = manual.Close()
+	manual, err = tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
+		&tls.Config{RootCAs: roots, ServerName: "test.invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manual.Close()
+	_ = manual.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := manual.Write(append(auth[:], 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	writeFrame(4, 0, []byte("v=2\nclient=sing-anytls/0.0.11\nclient=sing-anytls/0.0.11"))
+	if cmd, _ := readFrame(); cmd != 10 {
+		t.Fatalf("unexpected duplicate-client settings command %d", cmd)
+	}
+	requestDynamic(1)
+	got = collector.Snapshot(0)
+	if len(got) != 6 || got[5].Metadata.ClientName != "present" || got[5].Metadata.ClientDigest != "" || len(got[5].Metadata.MatchedRules) != 0 {
+		t.Fatalf("duplicate client names must not produce a rule match: %#v", got)
 	}
 }

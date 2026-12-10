@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+
+	"github.com/wyx2685/v2node/common/probeaudit"
 )
 
 type ConnectionEvidencePolicy struct {
-	Version                 int    `json:"version"`
-	Enabled                 bool   `json:"enabled"`
-	Ticket                  string `json:"ticket"`
-	ProbeFingerprintVersion int    `json:"probe_fingerprint_version,omitempty"`
+	Version                 int                `json:"version"`
+	Enabled                 bool               `json:"enabled"`
+	Ticket                  string             `json:"ticket"`
+	ProbeFingerprintVersion int                `json:"probe_fingerprint_version,omitempty"`
+	ProbePolicy             *probeaudit.Policy `json:"probe_policy,omitempty"`
+	ProbePolicyUnavailable  bool               `json:"probe_policy_unavailable,omitempty"`
 }
 
 // Evidence policy is separate from node configuration, so enabling it does
@@ -23,7 +27,8 @@ func (c *Client) GetConnectionEvidencePolicy(ctx context.Context) (ConnectionEvi
 	if !evidenceTransportAllowed(c.APIHost) {
 		return policy, errors.New("connection evidence requires HTTPS")
 	}
-	r, err := c.evidenceClient.R().SetContext(ctx).SetHeader("X-V2Node-Token", c.Token).SetResponseBodyLimit(4096).
+	r, err := c.evidenceClient.R().SetContext(ctx).SetHeader("X-V2Node-Token", c.Token).
+		SetHeader("X-V2Node-Probe-Policy", "2").SetResponseBodyLimit(16384).
 		Get("/api/v1/server/UniProxy/connectionEvidencePolicy")
 	if err != nil {
 		return policy, safeTrafficError(err)

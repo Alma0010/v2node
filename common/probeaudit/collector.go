@@ -38,6 +38,11 @@ type Metadata struct {
 	AnyTLS0011      bool
 	OuterJA4Match   bool
 	InnerJA4Match   bool
+	Policy          *Policy // immutable snapshot; never serialized
+	ClientDigest    string
+	OuterJA4        string
+	InnerJA4        string
+	MatchedRules    []string
 }
 
 func (m Metadata) TripleMatch() bool {
@@ -147,11 +152,16 @@ func (c *Collector) ObserveWithMetadata(uid int, sourceIP, requestedHost, sniffe
 	requestedHost = strings.TrimSpace(requestedHost)
 	destinationIP, ipErr := netip.ParseAddr(requestedHost)
 	requestedByIP := ipErr == nil
-	host, source := target(requestedHost), "requested"
-	if requestedByIP {
-		host, source = target(sniffedHost), "sniffed"
-		if host == "" && exampleIPs[destinationIP.Unmap().String()] == port {
-			host, source = destinationIP.Unmap().String(), "requested_ip"
+	host, source := "", ""
+	if meta.Policy != nil {
+		host, source = meta.Policy.Target(requestedHost, sniffedHost, port)
+	} else {
+		host, source = target(requestedHost), "requested"
+		if requestedByIP {
+			host, source = target(sniffedHost), "sniffed"
+			if host == "" && exampleIPs[destinationIP.Unmap().String()] == port {
+				host, source = destinationIP.Unmap().String(), "requested_ip"
+			}
 		}
 	}
 	if host == "" {
@@ -171,7 +181,7 @@ func (c *Collector) ObserveWithMetadata(uid int, sourceIP, requestedHost, sniffe
 // when the AnyTLS client omitted its name or the example's three signals match.
 // It never retains an unrelated target.
 func (c *Collector) ObserveFingerprint(uid int, sourceIP string, at time.Time, meta Metadata) {
-	if uid <= 0 || (meta.ClientName != "absent" && !meta.TripleMatch()) || len(meta.TLSConnectionID) != 32 || len(meta.TLSHelloHash) != 64 {
+	if uid <= 0 || (meta.ClientName != "absent" && !meta.TripleMatch() && len(meta.MatchedRules) == 0) || len(meta.TLSConnectionID) != 32 || len(meta.TLSHelloHash) != 64 {
 		return
 	}
 	if _, err := hex.DecodeString(meta.TLSConnectionID); err != nil {
