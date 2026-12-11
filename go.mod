@@ -51,7 +51,7 @@ require (
 	github.com/alibabacloud-go/tea-utils/v2 v2.0.9 // indirect
 	github.com/aliyun/credentials-go v1.4.7 // indirect
 	github.com/andybalholm/brotli v1.2.3 // indirect
-	github.com/apernet/quic-go v0.61.1-0.20260806010916-184d081eef3e // indirect
+	github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a // indirect
 	github.com/aws/aws-sdk-go-v2 v1.41.6 // indirect
 	github.com/aws/aws-sdk-go-v2/config v1.32.16 // indirect
 	github.com/aws/aws-sdk-go-v2/credentials v1.19.15 // indirect
@@ -259,5 +259,5 @@ require (
 
 replace (
 	github.com/xtls/reality => github.com/wyx2685/REALITY v0.0.0-20261102081311-25ea3c0fa255
-	github.com/xtls/xray-core v1.261031.0 => github.com/Alma0010/Xray-core v0.0.0-20261210084750-e0205c1c42bd
+	github.com/xtls/xray-core v1.261031.0 => github.com/Alma0010/Xray-core v0.0.0-20261211145904-949f0f8c8c69
 )

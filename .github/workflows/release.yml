@@ -67,6 +67,7 @@ jobs:
       - name: Test node and AnyTLS authentication
         run: |
           go test ./... github.com/xtls/xray-core/proxy/anytls github.com/xtls/xray-core/proxy/shadowsocks github.com/xtls/xray-core/proxy/shadowsocks_2022
+          go test github.com/xtls/xray-core/proxy/hysteria github.com/xtls/xray-core/transport/internet/hysteria/...
           go test -race github.com/xtls/xray-core/proxy/shadowsocks github.com/xtls/xray-core/proxy/shadowsocks_2022 -run 'TestInboundSaltScopedByKey|TestAuthenticatedSessionAdmission|TestInvalidAESDoesNotAllocateOrRefresh'
           go test -race ./api/v2board -run '^TestPanel'
       - name: Check Go code
