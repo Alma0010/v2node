@@ -450,7 +450,9 @@ func buildHysteria2(nodeInfo *panel.NodeInfo, inbound *coreConf.InboundDetourCon
 		Version: 2,
 	}
 	finalmask := &coreConf.FinalMask{}
-	if !s.Ignore_Client_Bandwidth && (s.UpMbps > 0 || s.DownMbps > 0) {
+	if s.Ignore_Client_Bandwidth {
+		finalmask.QuicParams = &coreConf.QuicParamsConfig{Congestion: "bbr"}
+	} else if s.UpMbps > 0 || s.DownMbps > 0 {
 		finalmask.QuicParams = &coreConf.QuicParamsConfig{
 			Congestion: "force-brutal",
 			BrutalUp:   up,

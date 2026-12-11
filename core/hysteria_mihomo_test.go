@@ -32,13 +32,15 @@ func TestMihomoHysteria2Forwarding(t *testing.T) {
 		t.Skip("Set V2NODE_MIHOMO_TEST_BINARY to run the cross-client test")
 	}
 	for _, tc := range []struct {
-		name       string
-		serverRate int
-		clientRate bool
+		name             string
+		serverRate       int
+		clientRate       bool
+		ignoreClientRate bool
 	}{
-		{"no-rates", 0, false},
-		{"client-rate", 0, true},
-		{"server-rate", 40, true},
+		{"no-rates", 0, false, false},
+		{"client-rate", 0, true, false},
+		{"server-rate", 40, true, false},
+		{"ignore-client-rate", 0, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			httpTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "hy2-tcp-ok") }))
@@ -83,7 +85,7 @@ func TestMihomoHysteria2Forwarding(t *testing.T) {
 			user := panel.UserInfo{Id: 1, Uuid: id.String()}
 			outbound := `{"tag":"hy2-loopback","protocol":"freedom","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}`
 			node := &panel.NodeInfo{Id: 1, Type: "hysteria2", Security: panel.Tls, Tag: "hy2-fixture", Common: &panel.CommonNode{
-				ListenIP: "127.0.0.1", ServerPort: nodePort, UpMbps: tc.serverRate, DownMbps: tc.serverRate,
+				ListenIP: "127.0.0.1", ServerPort: nodePort, UpMbps: tc.serverRate, DownMbps: tc.serverRate, Ignore_Client_Bandwidth: tc.ignoreClientRate,
 				CertInfo: &panel.CertInfo{CertMode: "file", CertFile: certPath, KeyFile: keyPath},
 				Routes:   []panel.Route{{Action: "default_out", ActionValue: &outbound}},
 			}}
