@@ -237,7 +237,9 @@ func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.De
 		if hello, available := conn.ProbeHello(); available {
 			meta.TLSConnectionID, meta.TLSHelloHash, meta.TLSHelloLimited = hello.ConnectionID, hello.Fingerprint, hello.Truncated
 		}
-		if meta.TLSConnectionID == "" || meta.TLSHelloLimited { meta.MatchedRules = nil }
+		if meta.TLSConnectionID == "" || meta.TLSHelloLimited {
+			meta.MatchedRules = nil
+		}
 		if meta.AnyTLS0011 {
 			fingerprint, available := conn.ProbeJA4()
 			meta.OuterJA4Match = available && fingerprint == probeaudit.ExampleOuterJA4
@@ -388,6 +390,9 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 }
 
 func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResult, request session.SniffingRequest, destination net.Destination) bool {
+	if h, ok := result.(interface{ HasECH() bool }); ok && h.HasECH() {
+		return false
+	}
 	domain := result.Domain()
 	if domain == "" {
 		return false
@@ -625,9 +630,6 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 }
 
 func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network, innerMatch *bool, capture *probeCapture) (SniffResult, error) {
-	payload := buf.NewWithSize(32767)
-	defer payload.Release()
-
 	sniffer := NewSniffer(ctx)
 
 	metaresult, metadataErr := sniffer.SniffMetadata(ctx)
@@ -636,6 +638,8 @@ func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, netw
 		return metaresult, metadataErr
 	}
 
+	payload := buf.NewWithSize(32767)
+	defer payload.Release()
 	contentResult, contentErr := func() (SniffResult, error) {
 		cacheDeadline := 200 * time.Millisecond
 		totalAttempt := 0

@@ -64,9 +64,15 @@ func (c *Client) GetUserList(ctx context.Context) (*UserListUpdate, error) {
 	if r.StatusCode() != 200 {
 		return nil, fmt.Errorf("fetch user list: panel returned HTTP %d", r.StatusCode())
 	}
+	// Raw streaming responses bypass Resty's response size limit.
+	const maxSnapshot = 64 << 20
+	if r.RawResponse.ContentLength > maxSnapshot {
+		return nil, fmt.Errorf("user list exceeds 64 MiB")
+	}
+	body := &io.LimitedReader{R: r.RawResponse.Body, N: maxSnapshot + 1}
 	userlist := &UserListBody{}
 	if strings.Contains(r.Header().Get("Content-Type"), "application/x-msgpack") {
-		decoder := msgpack.NewDecoder(r.RawResponse.Body)
+		decoder := msgpack.NewDecoder(body)
 		if err := decoder.Decode(userlist); err != nil {
 			return nil, fmt.Errorf("decode user list error: %w", err)
 		}
@@ -78,9 +84,12 @@ func (c *Client) GetUserList(ctx context.Context) (*UserListUpdate, error) {
 			return nil, fmt.Errorf("decode user list error: trailing MessagePack data: %w", err)
 		}
 	} else {
-		if err := json.UnmarshalRead(r.RawResponse.Body, userlist); err != nil {
+		if err := json.UnmarshalRead(body, userlist); err != nil {
 			return nil, fmt.Errorf("decode user list error: %w", err)
 		}
+	}
+	if body.N == 0 {
+		return nil, fmt.Errorf("user list exceeds 64 MiB")
 	}
 	if userlist.Users == nil {
 		return nil, fmt.Errorf(`decode user list error: missing or null "users" array`)

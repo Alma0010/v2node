@@ -36,6 +36,8 @@ func New(c *conf.NodeConfig) (*Client, error) {
 	panelTransport := newPanelFallbackTransport(http.DefaultTransport.(*http.Transport), fallback)
 	client := resty.New()
 	client.SetTransport(panelTransport)
+	client.SetRedirectPolicy(resty.NoRedirectPolicy())
+	client.SetResponseBodyLimit(16 << 20)
 	retryCount := conf.DefaultNodeRetryCount
 	if c.RetryCount != nil {
 		retryCount = *c.RetryCount

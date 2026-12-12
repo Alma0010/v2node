@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -137,24 +136,19 @@ func (c *Client) GetNodeInfo(ctx context.Context) (node *NodeInfo, err error) {
 	}
 
 	if r.StatusCode() == 304 {
+		if c.responseBodyHash == "" {
+			return nil, fmt.Errorf("node config: 304 without a cached config")
+		}
 		return nil, nil
+	}
+	if r.StatusCode() != 200 {
+		return nil, fmt.Errorf("node config: HTTP %d", r.StatusCode())
 	}
 	hash := sha256.Sum256(r.Body())
 	newBodyHash := hex.EncodeToString(hash[:])
 	if c.responseBodyHash == newBodyHash {
+		c.nodeEtag = r.Header().Get("ETag")
 		return nil, nil
-	}
-	c.responseBodyHash = newBodyHash
-	c.nodeEtag = r.Header().Get("ETag")
-
-	if r != nil {
-		defer func() {
-			if r.RawBody() != nil {
-				r.RawBody().Close()
-			}
-		}()
-	} else {
-		return nil, fmt.Errorf("received nil response")
 	}
 	node = &NodeInfo{
 		Id: c.NodeId,
@@ -209,27 +203,41 @@ func (c *Client) GetNodeInfo(ctx context.Context) (node *NodeInfo, err error) {
 		cm.CertInfo.TlsCert = cm.TlsSettings.TlsCert
 		cm.CertInfo.TlsKey = cm.TlsSettings.TlsKey
 	}
-	// set interval
+	if cm.BaseConfig == nil {
+		return nil, fmt.Errorf("missing base_config")
+	}
 	node.PushInterval = intervalToTime(cm.BaseConfig.PushInterval)
 	node.PullInterval = intervalToTime(cm.BaseConfig.PullInterval)
 
+	if node.PushInterval <= 0 || node.PullInterval <= 0 {
+		return nil, fmt.Errorf("invalid push_interval or pull_interval")
+	}
 	node.Common = cm
+	c.responseBodyHash = newBodyHash
+	c.nodeEtag = r.Header().Get("ETag")
 
 	return node, nil
 }
 
 func intervalToTime(i interface{}) time.Duration {
-	switch reflect.TypeOf(i).Kind() {
-	case reflect.Int:
-		return time.Duration(i.(int)) * time.Second
-	case reflect.String:
-		i, _ := strconv.Atoi(i.(string))
-		return time.Duration(i) * time.Second
-	case reflect.Float64:
-		return time.Duration(i.(float64)) * time.Second
+	var seconds int64
+	switch v := i.(type) {
+	case string:
+		seconds, _ = strconv.ParseInt(v, 10, 64)
+	case float64:
+		seconds = int64(v)
+		if float64(seconds) != v {
+			return 0
+		}
+	case int:
+		seconds = int64(v)
 	default:
-		return time.Duration(reflect.ValueOf(i).Int()) * time.Second
+		return 0
 	}
+	if seconds <= 0 || seconds > int64((1<<63-1)/time.Second) {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 func (t TlsSettings) EffectiveServerNames() []string {

@@ -613,6 +613,8 @@ github.com/Alma0010/Xray-core v0.0.0-20261210084750-e0205c1c42bd h1:rF3O5R4CGi+w
 github.com/Alma0010/Xray-core v0.0.0-20261210084750-e0205c1c42bd/go.mod h1:v+cKZspUlaj2ciLASv/quRqWDrV/wqkyfqLlvVhcFKQ=
 github.com/Alma0010/Xray-core v0.0.0-20261211145904-949f0f8c8c69 h1:2O4RxILGCHx5zWYlzT7zGJmn86BL+bVxECG3+pMwRDs=
 github.com/Alma0010/Xray-core v0.0.0-20261211145904-949f0f8c8c69/go.mod h1:3DZnYmy19gSgTZ2ujZV5RvaBmi/hvkvgelXocvWFgmc=
+github.com/Alma0010/Xray-core v0.0.0-20261212004052-1b4bcaf84aff h1:QfL6oH/qYFfWkhGCyf87prnEUGiLBSmxb9Hancn8Aho=
+github.com/Alma0010/Xray-core v0.0.0-20261212004052-1b4bcaf84aff/go.mod h1:3DZnYmy19gSgTZ2ujZV5RvaBmi/hvkvgelXocvWFgmc=
 github.com/Azure/azure-sdk-for-go v68.0.0+incompatible h1:fcYLmCpyNYRnvJbPerq7U0hS+6+I79yEDJBqVNcqUzU=
 github.com/Azure/azure-sdk-for-go v68.0.0+incompatible/go.mod h1:9XXNKU+eRnpl9moKnB4QOLf1HestfXbmab5FXxiDBjc=
 github.com/Azure/azure-sdk-for-go/sdk/azcore v1.21.1 h1:jHb/wfvRikGdxMXYV3QG/SzUOPYN9KEUUuC0Yd0/vC0=

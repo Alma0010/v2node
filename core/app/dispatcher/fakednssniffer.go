@@ -13,6 +13,8 @@ import (
 )
 
 // newFakeDNSSniffer Creates a Fake DNS metadata sniffer
+var errNoFakeDNS = errors.New("FakeDNSEngine is not initialized")
+
 func newFakeDNSSniffer(ctx context.Context) (protocolSnifferWithMetadata, error) {
 	var fakeDNSEngine dns.FakeDNSEngine
 	{
@@ -23,8 +25,7 @@ func newFakeDNSSniffer(ctx context.Context) (protocolSnifferWithMetadata, error)
 	}
 
 	if fakeDNSEngine == nil {
-		errNotInit := errors.New("FakeDNSEngine is not initialized, but such a sniffer is used")
-		return protocolSnifferWithMetadata{}, errNotInit
+		return protocolSnifferWithMetadata{}, errNoFakeDNS
 	}
 	return protocolSnifferWithMetadata{protocolSniffer: func(ctx context.Context, bytes []byte) (SniffResult, error) {
 		outbounds := session.OutboundsFromContext(ctx)
@@ -104,6 +105,9 @@ func newFakeDNSThenOthers(ctx context.Context, fakeDNSSniffer protocolSnifferWit
 					for _, v := range others {
 						if v.metadataSniffer || bytes != nil {
 							if result, err := v.protocolSniffer(ctx, bytes); err == nil {
+								if h, ok := result.(interface{ HasECH() bool }); ok && h.HasECH() {
+									return result, nil
+								}
 								return DNSThenOthersSniffResult{domainName: result.Domain(), protocolOriginalName: result.Protocol()}, nil
 							}
 						}
