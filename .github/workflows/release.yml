@@ -71,6 +71,7 @@ jobs:
           go test -race github.com/xtls/xray-core/proxy/shadowsocks github.com/xtls/xray-core/proxy/shadowsocks_2022 -run 'TestInboundSaltScopedByKey|TestAuthenticatedSessionAdmission|TestInvalidAESDoesNotAllocateOrRefresh'
           go test -race ./api/v2board -run '^TestPanel'
           go test -race github.com/xtls/xray-core/proxy/anytls -run 'TestTCPBatch|TestAnyTLSAuthenticatedStreamUnaffected' -count=3
+          go test -race github.com/xtls/xray-core/transport/internet/hysteria -run '^TestQueue$' -count=20
           go test -race ./core ./common/format -run 'TestTags|TestRemovedUserTraffic|TestTrafficSnapshot' -count=3
       - name: Check Go code
         run: go vet ./...
