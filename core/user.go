@@ -209,7 +209,7 @@ func (v *V2Core) AddUsers(p *AddUsersParams) (added int, err error) {
 		if err != nil {
 			return added, err
 		}
-		user := format.UserTag(p.Tag, p.Users[i].Uuid)
+		user := u.Email
 		if existing, ok := v.dispatcher.LinkManagers.Load(user); ok && existing.(*dispatcher.LinkManager).IsClosed() {
 			v.dispatcher.LinkManagers.CompareAndDelete(user, existing)
 		}
