@@ -69,6 +69,8 @@ jobs:
           go test ./... github.com/xtls/xray-core/proxy/anytls github.com/xtls/xray-core/proxy/shadowsocks github.com/xtls/xray-core/proxy/shadowsocks_2022
           go test github.com/xtls/xray-core/proxy/hysteria github.com/xtls/xray-core/transport/internet/hysteria/...
           go test -race github.com/xtls/xray-core/proxy/shadowsocks github.com/xtls/xray-core/proxy/shadowsocks_2022 -run 'TestInboundSaltScopedByKey|TestAuthenticatedSessionAdmission|TestInvalidAESDoesNotAllocateOrRefresh'
+          go test -race github.com/xtls/xray-core/proxy -count=3
+          go test -race ./core -run '^TestMihomoQUICForwarding$/^tuic$'
           go test -race ./api/v2board -run '^TestPanel'
           go test -race github.com/xtls/xray-core/proxy/anytls -run 'TestTCPBatch|TestAnyTLSAuthenticatedStreamUnaffected' -count=3
           go test -race github.com/xtls/xray-core/transport/internet/hysteria -run '^TestQueue$' -count=20

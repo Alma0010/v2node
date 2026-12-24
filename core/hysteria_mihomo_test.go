@@ -23,7 +23,7 @@ import (
 	"github.com/xtls/xray-core/common/uuid"
 )
 
-func TestMihomoHysteria2Forwarding(t *testing.T) {
+func TestMihomoQUICForwarding(t *testing.T) {
 	binaryPath := os.Getenv("V2NODE_MIHOMO_TEST_BINARY")
 	if binaryPath == "" {
 		if os.Getenv("V2NODE_REQUIRE_MIHOMO_TEST") == "1" {
@@ -37,6 +37,7 @@ func TestMihomoHysteria2Forwarding(t *testing.T) {
 		clientRate       bool
 		ignoreClientRate bool
 	}{
+		{"tuic", 0, false, false},
 		{"no-rates", 0, false, false},
 		{"client-rate", 0, true, false},
 		{"server-rate", 40, true, false},
@@ -89,8 +90,12 @@ func TestMihomoHysteria2Forwarding(t *testing.T) {
 				CertInfo: &panel.CertInfo{CertMode: "file", CertFile: certPath, KeyFile: keyPath},
 				Routes:   []panel.Route{{Action: "default_out", ActionValue: &outbound}},
 			}}
+			if tc.name == "tuic" {
+				node.Type = "tuic"
+				node.Common.CongestionControl = "cubic"
+			}
 			limiter.Init()
-			limiter.AddLimiter("hysteria2", node.Tag, []panel.UserInfo{user}, map[int]int{})
+			limiter.AddLimiter(node.Type, node.Tag, []panel.UserInfo{user}, map[int]int{})
 			t.Cleanup(func() { limiter.DeleteLimiter(node.Tag) })
 			config := conf.New()
 			config.LogConfig.Level = "warning"
@@ -110,8 +115,13 @@ func TestMihomoHysteria2Forwarding(t *testing.T) {
 			controllerAddress := net.JoinHostPort("127.0.0.1", strconv.Itoa(controllerPort))
 			secret := "fixture-" + user.Uuid
 			proxy := map[string]any{
-				"name": "fixture", "type": "hysteria2", "server": "127.0.0.1", "port": nodePort,
+				"name": "fixture", "type": node.Type, "server": "127.0.0.1", "port": nodePort,
 				"password": user.Uuid, "sni": "test.invalid", "skip-cert-verify": true, "udp": true,
+			}
+			if node.Type == "tuic" {
+				proxy["uuid"] = user.Uuid
+				proxy["alpn"] = []string{"h3"}
+				proxy["udp-relay-mode"] = "native"
 			}
 			if tc.clientRate {
 				proxy["up"], proxy["down"] = "30 Mbps", "30 Mbps"
