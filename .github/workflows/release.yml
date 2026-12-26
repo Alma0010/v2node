@@ -48,6 +48,28 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: python3 script/release.py prepare
 
+      - name: Fetch and verify shared routing data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir geodata
+          gh api repos/Loyalsoldier/v2ray-rules-dat/releases/latest > "$RUNNER_TEMP/rules.json"
+          for file in geoip.dat geosite.dat; do
+            asset=$(jq -e --arg file "$file" '.assets[] | select(.name == $file)' "$RUNNER_TEMP/rules.json")
+            digest=$(jq -r .digest <<< "$asset")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            url=$(jq -r .browser_download_url <<< "$asset")
+            curl -fsSL --proto '=https' --retry 5 --connect-timeout 10 --max-time 120 "$url" -o "geodata/$file"
+            echo "${digest#sha256:}  geodata/$file" | sha256sum -c -
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: shared-geodata
+          path: geodata/*.dat
+          if-no-files-found: error
+          retention-days: 7
+
   test:
     needs: prepare
     runs-on: ubuntu-latest
@@ -196,14 +218,10 @@ jobs:
           cp ${GITHUB_WORKSPACE}/README.md ./build_assets/README.md
           cp ${GITHUB_WORKSPACE}/LICENSE ./build_assets/LICENSE
           cp ${GITHUB_WORKSPACE}/script/config.json ./build_assets/config.json
-          LIST=('geoip' 'geosite')
-          for i in "${LIST[@]}"
-          do
-            DOWNLOAD_URL="https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/${i}.dat"
-            FILE_NAME="${i}.dat"
-            echo -e "Downloading ${DOWNLOAD_URL}..."
-            curl -fL --retry 3 --connect-timeout 10 --max-time 120 "${DOWNLOAD_URL}" -o ./build_assets/${FILE_NAME}
-          done
+      - uses: actions/download-artifact@v7
+        with:
+          name: shared-geodata
+          path: build_assets
       - name: Create ZIP archive
         shell: bash
         run: |
