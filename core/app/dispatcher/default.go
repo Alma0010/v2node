@@ -332,7 +332,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 			return nil, nil, nil, errors.New("get limiter ", sessionInbound.Tag, " error: ", err)
 		}
 		// Speed Limit and Device Limit
-		w, reject := limit.CheckLimit(user.Email,
+		w, reject, device := limit.CheckDevice(user.Email,
 			sessionInbound.Source.Address.IP().String(),
 			sessionInbound.Source.Network == net.Network_TCP)
 		if reject {
@@ -374,8 +374,8 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 		t := c.(*counter.TrafficCounter)
 
 		ts := t.GetCounter(user.Email)
-		upcounter := &counter.XrayTrafficCounter{V: &ts.UpCounter}
-		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter}
+		upcounter := &counter.XrayTrafficCounter{V: &ts.UpCounter, Device: device}
+		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter, Device: device}
 		inboundLink.Writer = &dispatcher.SizeStatWriter{
 			Counter: upcounter,
 			Writer:  inboundLink.Writer,
@@ -533,7 +533,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 			return errors.New("get limiter ", sessionInbound.Tag, " error: ", err)
 		}
 		// Speed Limit and Device Limit
-		w, reject := limit.CheckLimit(user.Email,
+		w, reject, device := limit.CheckDevice(user.Email,
 			sessionInbound.Source.Address.IP().String(),
 			sessionInbound.Source.Network == net.Network_TCP)
 		if reject {
@@ -565,10 +565,10 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 		t := c.(*counter.TrafficCounter)
 
 		ts := t.GetCounter(user.Email)
-		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter}
+		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter, Device: device}
 		outbound.Reader = &CounterReader{
 			Reader:  &buf.TimeoutWrapperReader{Reader: outbound.Reader},
-			Counter: &ts.UpCounter,
+			Counter: &ts.UpCounter, Device: device,
 		}
 		if !lm.AddLink(managedWriter, outbound.Reader) {
 			common.Close(outbound.Writer)

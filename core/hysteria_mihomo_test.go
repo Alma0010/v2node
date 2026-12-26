@@ -95,7 +95,7 @@ func TestMihomoQUICForwarding(t *testing.T) {
 				node.Common.CongestionControl = "cubic"
 			}
 			limiter.Init()
-			limiter.AddLimiter(node.Type, node.Tag, []panel.UserInfo{user}, map[int]int{})
+			devices := limiter.AddLimiter(node.Type, node.Tag, []panel.UserInfo{user}, map[int]int{}, 1)
 			t.Cleanup(func() { limiter.DeleteLimiter(node.Tag) })
 			config := conf.New()
 			config.LogConfig.Level = "warning"
@@ -240,6 +240,9 @@ func TestMihomoQUICForwarding(t *testing.T) {
 			}
 			if n < 10 || !bytes.Equal(result[10:n], payload) {
 				t.Fatalf("HY2 UDP returned %d bytes", n)
+			}
+			if got, err := devices.GetOnlineDevice(); err != nil || len(*got) != 1 || (*got)[0].UID != user.Id || (*got)[0].IP != "127.0.0.1" {
+				t.Fatalf("QUIC online device: %v, %v", got, err)
 			}
 		})
 	}

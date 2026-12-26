@@ -18,12 +18,11 @@ func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
 		return nil
 	}
 	var reportmin = 0
-	var devicemin = 0
+
 	if c.info.Common.BaseConfig != nil {
 		reportmin = c.info.Common.BaseConfig.NodeReportMinTraffic
-		devicemin = c.info.Common.BaseConfig.DeviceOnlineMinTraffic
 	}
-	userTraffic, err := c.collectTraffic(reportmin)
+	_, err = c.collectTraffic(reportmin)
 	if err != nil {
 		log.WithFields(log.Fields{"tag": c.tag, "err": err}).Error("Save user traffic failed")
 	}
@@ -40,19 +39,7 @@ func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
 			"err": err,
 		}).Info("Get online device failed")
 	} else if len(*onlineDevice) > 0 {
-		var result []panel.OnlineUser
-		var nocountUID = make(map[int]struct{})
-		for _, traffic := range userTraffic {
-			total := traffic.Upload + traffic.Download
-			if total < int64(devicemin*1000) {
-				nocountUID[traffic.UID] = struct{}{}
-			}
-		}
-		for _, online := range *onlineDevice {
-			if _, ok := nocountUID[online.UID]; !ok {
-				result = append(result, online)
-			}
-		}
+		result := *onlineDevice
 		data := make(map[int][]string)
 		for _, onlineuser := range result {
 			// json structure: { UID1:["ip1","ip2"],UID2:["ip3","ip4"] }

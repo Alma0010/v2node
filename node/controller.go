@@ -107,7 +107,11 @@ func (c *Controller) Start(x *core.V2Core) (startErr error) {
 	}
 
 	// add limiter
-	l := limiter.AddLimiter(c.info.Type, c.tag, c.userList, c.aliveMap)
+	minimum := 0
+	if cfg := c.info.Common.BaseConfig; cfg != nil {
+		minimum = cfg.DeviceOnlineMinTraffic
+	}
+	l := limiter.AddLimiter(c.info.Type, c.tag, c.userList, c.aliveMap, minimum)
 	c.limiter = l
 	if node.Security == panel.Tls {
 		err = c.requestCert()
