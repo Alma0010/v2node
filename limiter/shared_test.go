@@ -137,3 +137,46 @@ func TestConcurrentOnlineRotation(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestOpenDeviceLifetime(t *testing.T) {
+	Init()
+	users := []panel.UserInfo{{Id: 1, Uuid: "a", DeviceLimit: 1}}
+	l := AddLimiter("vless", "case", users, nil)
+	tag := format.UserTag("case", "a")
+	open := func() *Lease {
+		_, reject, m, s := l.OpenDevice(tag, "192.0.2.1", true)
+		if reject || s == nil || m != nil {
+			t.Fatal("open failed")
+		}
+		return s
+	}
+	check := func(n int) {
+		t.Helper()
+		got, _ := l.GetOnlineDevice()
+		if len(*got) != n {
+			t.Fatalf("got %v, want %d", *got, n)
+		}
+	}
+	a, b := open(), open()
+	check(1)
+	l.SetAliveList(map[int]int{1: 1})
+	a.Release()
+	check(1)
+	check(1)
+	c := open()
+	b.Release()
+	check(1)
+	c.Release()
+	check(0)
+	l.SetAliveList(nil)
+	old := open()
+	l.UpdateUser("case", nil, users, nil)
+	l.UpdateUser("case", users, nil, nil)
+	check(0)
+	next := open()
+	old.Release()
+	check(1)
+	check(1)
+	next.Release()
+	check(0)
+}

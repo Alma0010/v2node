@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
@@ -38,26 +39,11 @@ func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
 			"tag": c.tag,
 			"err": err,
 		}).Info("Get online device failed")
-	} else if len(*onlineDevice) > 0 {
-		result := *onlineDevice
-		data := make(map[int][]string)
-		for _, onlineuser := range result {
-			// json structure: { UID1:["ip1","ip2"],UID2:["ip3","ip4"] }
-			data[onlineuser.UID] = append(data[onlineuser.UID], onlineuser.IP)
+	} else if err := c.reportOnline(ctx, *onlineDevice, time.Now()); err != nil {
+		log.WithFields(log.Fields{"tag": c.tag, "err": err}).Warn("Report online users failed")
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if len(data) != 0 {
-			err := c.apiClient.ReportNodeOnlineUsers(ctx, &data)
-			if err != nil {
-				log.WithFields(log.Fields{
-					"tag": c.tag,
-					"err": err,
-				}).Info("Report online users failed")
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					return err
-				}
-			}
-		}
-		log.WithField("tag", c.tag).Infof("Total %d online users, %d Reported", len(*onlineDevice), len(result))
 	}
 
 	return nil
@@ -169,4 +155,43 @@ func withoutUsers(users, removed []panel.UserInfo) []panel.UserInfo {
 		}
 	}
 	return remaining
+}
+
+// Called under trafficMu. Keep only IDs, never replay stale addresses.
+// A lost response may mean the panel already stored the snapshot.
+func (c *Controller) reportOnline(ctx context.Context, users []panel.OnlineUser, now time.Time) error {
+	if len(users) == 0 && len(c.reported) == 0 {
+		return nil
+	}
+	if c.reported == nil {
+		c.reported = make(map[int]time.Time)
+	}
+	data := make(map[int][]string, len(c.reported))
+	for _, u := range users {
+		data[u.UID] = append(data[u.UID], u.IP)
+		c.reported[u.UID] = now
+	}
+	for id, last := range c.reported {
+		if _, ok := data[id]; ok {
+			continue
+		}
+		// Bound retry state even during a prolonged outage.
+		if now.Sub(last) > max(3*c.info.PushInterval, 2*time.Minute) {
+			delete(c.reported, id)
+			continue
+		}
+		data[id] = []string{}
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	if err := c.apiClient.ReportNodeOnlineUsers(ctx, &data); err != nil {
+		return err
+	}
+	for id, ips := range data {
+		if len(ips) == 0 {
+			delete(c.reported, id)
+		}
+	}
+	return nil
 }

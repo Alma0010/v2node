@@ -81,23 +81,26 @@ type BaseConfig struct {
 }
 
 type TlsSettings struct {
-	ServerName       string   `json:"server_name"`
-	ServerNames      []string `json:"server_names"`
-	Dest             string   `json:"dest"`
-	ServerPort       string   `json:"server_port"`
-	ShortId          string   `json:"short_id"`
-	ShortIds         []string `json:"short_ids"`
-	PrivateKey       string   `json:"private_key"`
-	Mldsa65Seed      string   `json:"mldsa65Seed"`
-	Xver             uint64   `json:"xver,string"`
-	CertMode         string   `json:"cert_mode"`
-	CertFile         string   `json:"cert_file"`
-	KeyFile          string   `json:"key_file"`
-	TlsCert          string   `json:"tls_cert"`
-	TlsKey           string   `json:"tls_key"`
-	Provider         string   `json:"provider"`
-	DNSEnv           string   `json:"dns_env"`
-	RejectUnknownSni string   `json:"reject_unknown_sni"`
+	ECH              string          `json:"ech"`
+	ECHKey           string          `json:"ech_key"`
+	ECHConfig        json.RawMessage `json:"ech_config"`
+	ServerName       string          `json:"server_name"`
+	ServerNames      []string        `json:"server_names"`
+	Dest             string          `json:"dest"`
+	ServerPort       string          `json:"server_port"`
+	ShortId          string          `json:"short_id"`
+	ShortIds         []string        `json:"short_ids"`
+	PrivateKey       string          `json:"private_key"`
+	Mldsa65Seed      string          `json:"mldsa65Seed"`
+	Xver             uint64          `json:"xver,string"`
+	CertMode         string          `json:"cert_mode"`
+	CertFile         string          `json:"cert_file"`
+	KeyFile          string          `json:"key_file"`
+	TlsCert          string          `json:"tls_cert"`
+	TlsKey           string          `json:"tls_key"`
+	Provider         string          `json:"provider"`
+	DNSEnv           string          `json:"dns_env"`
+	RejectUnknownSni string          `json:"reject_unknown_sni"`
 }
 
 type CertInfo struct {
@@ -170,6 +173,11 @@ func (c *Client) GetNodeInfo(ctx context.Context) (node *NodeInfo, err error) {
 		node.Security = 0
 	default:
 		return nil, fmt.Errorf("unsupport protocol: %s", cm.Protocol)
+	}
+	if node.Security == Tls && cm.TlsSettings.ECH == "custom" {
+		if err := cm.TlsSettings.validateECH(); err != nil {
+			return nil, err
+		}
 	}
 	node.Tag = fmt.Sprintf("[%s]-%s:%d", c.APIHost, node.Type, node.Id)
 	cf := cm.TlsSettings.CertFile

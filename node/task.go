@@ -93,23 +93,11 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 		}).Error("Get user list failed")
 		return nil
 	}
-	// get user alive
 	newA, err := c.apiClient.GetUserAlive(ctx)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		log.WithFields(log.Fields{
-			"tag": c.tag,
-			"err": err,
-		}).Error("Get alive list failed")
-		return nil
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-
-	// update alive list
-	if newA != nil {
-		c.limiter.SetAliveList(newA)
-	}
+	c.applyAlive(newA, err, time.Now())
 	// node no changed, check users
 	if update == nil {
 		log.WithField("tag", c.tag).Debug("User list no change")
@@ -157,4 +145,18 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 	c.apiClient.CommitUserList(update)
 	log.WithField("tag", c.tag).Infof("%d user deleted, %d user added, %d user modified", len(deleted), len(added), len(modified))
 	return nil
+}
+
+func (c *Controller) applyAlive(counts map[int]int, err error, now time.Time) {
+	if err == nil && counts != nil {
+		c.lastAlive = now
+		c.limiter.SetAliveList(counts)
+		return
+	}
+	log.WithField("tag", c.tag).Warn("Device count refresh failed")
+	// Stale global counts must not lock users out indefinitely.
+	if !c.lastAlive.IsZero() && now.Sub(c.lastAlive) >= 3*c.info.PullInterval {
+		c.limiter.SetAliveList(nil)
+		c.lastAlive = time.Time{}
+	}
 }

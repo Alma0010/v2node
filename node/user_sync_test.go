@@ -17,11 +17,12 @@ import (
 )
 
 type userSyncPanel struct {
-	mu       sync.Mutex
-	port     int
-	etag     string
-	users    []panel.UserInfo
-	userTags []string
+	mu           sync.Mutex
+	port         int
+	etag         string
+	users        []panel.UserInfo
+	userTags     []string
+	aliveFailure bool
 }
 
 func (p *userSyncPanel) setUsers(etag string, users []panel.UserInfo) {
@@ -54,6 +55,10 @@ func (p *userSyncPanel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(panel.UserListBody{Users: p.users})
 	case "/api/v1/server/UniProxy/alivelist":
+		if p.aliveFailure {
+			w.WriteHeader(520)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("{\"alive\":{}}"))
 	default:
@@ -216,4 +221,16 @@ func TestUserSyncRetriesAfterPartialDelete(t *testing.T) {
 	if len(fixture.userTags) != 3 || fixture.userTags[1] != "\"first\"" || fixture.userTags[2] != "\"first\"" {
 		t.Fatalf("failed deletion advanced ETag: %v", fixture.userTags)
 	}
+}
+
+func TestUserSyncDuringAliveOutage(t *testing.T) {
+	c, p := newUserSyncController(t, []panel.UserInfo{{Id: 1, Uuid: "11111111-1111-4111-8111-111111111111"}})
+	p.mu.Lock()
+	p.aliveFailure = true
+	p.mu.Unlock()
+	p.setUsers("\"removed\"", []panel.UserInfo{})
+	if err := c.nodeInfoMonitor(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	expectCoreUsers(t, c, 0)
 }

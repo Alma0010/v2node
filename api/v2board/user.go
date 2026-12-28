@@ -116,30 +116,23 @@ func (c *Client) CommitUserList(update *UserListUpdate) {
 
 // GetUserAlive will fetch the alive_ip count for users
 func (c *Client) GetUserAlive(ctx context.Context) (map[int]int, error) {
-	c.AliveMap = &AliveMap{}
-	const path = "/api/v1/server/UniProxy/alivelist"
-	r, err := c.client.R().
-		SetContext(ctx).
-		ForceContentType("application/json").
-		Get(path)
+	r, err := c.trafficClient.R().SetContext(ctx).Get("/api/v1/server/UniProxy/alivelist")
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+		return nil, err
+	}
+	if r.StatusCode() != 200 {
+		return nil, fmt.Errorf("alive list: HTTP %d", r.StatusCode())
+	}
+	var data AliveMap
+	if json.Unmarshal(r.Body(), &data) != nil || data.Alive == nil {
+		return nil, errors.New("invalid alive list")
+	}
+	for uid, n := range data.Alive {
+		if uid <= 0 || n < 0 {
+			return nil, errors.New("invalid online device count")
 		}
-		c.AliveMap.Alive = make(map[int]int)
-		return c.AliveMap.Alive, nil
 	}
-	if r == nil || r.RawResponse == nil || r.StatusCode() >= 399 {
-		c.AliveMap.Alive = make(map[int]int)
-		return c.AliveMap.Alive, nil
-	}
-	defer r.RawResponse.Body.Close()
-	if err := json.Unmarshal(r.Body(), c.AliveMap); err != nil {
-		fmt.Printf("unmarshal user alive list error: %s", err)
-		c.AliveMap.Alive = make(map[int]int)
-	}
-
-	return c.AliveMap.Alive, nil
+	return data.Alive, nil
 }
 
 type UserTraffic struct {
@@ -167,16 +160,18 @@ func (c *Client) ReportUserTraffic(ctx context.Context, userTraffic []UserTraffi
 }
 
 func (c *Client) ReportNodeOnlineUsers(ctx context.Context, data *map[int][]string) error {
-	const path = "/api/v1/server/UniProxy/alive"
-	_, err := c.client.R().
-		SetContext(ctx).
-		SetBody(data).
-		ForceContentType("application/json").
-		Post(path)
-
+	r, err := c.trafficClient.R().SetContext(ctx).SetBody(data).Post("/api/v1/server/UniProxy/alive")
 	if err != nil {
 		return err
 	}
-
+	if r.StatusCode() != 200 {
+		return fmt.Errorf("online report: HTTP %d", r.StatusCode())
+	}
+	var ack struct {
+		Data bool `json:"data"`
+	}
+	if json.Unmarshal(r.Body(), &ack) != nil || !ack.Data {
+		return errors.New("invalid online report acknowledgement")
+	}
 	return nil
 }

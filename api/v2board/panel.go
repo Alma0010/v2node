@@ -26,7 +26,6 @@ type Client struct {
 	userEtag             string
 	responseBodyHash     string
 	UserList             *UserListBody
-	AliveMap             *AliveMap
 	anyTLSRejectHTTP     *bool
 	anyTLSMaxPendingAuth uint32
 }
@@ -100,7 +99,6 @@ func New(c *conf.NodeConfig) (*Client, error) {
 		APIHost:              c.APIHost,
 		NodeId:               c.NodeID,
 		UserList:             &UserListBody{},
-		AliveMap:             &AliveMap{},
 		anyTLSRejectHTTP:     c.AnyTLSRejectHTTP,
 		anyTLSMaxPendingAuth: c.AnyTLSMaxPendingAuth,
 	}, nil

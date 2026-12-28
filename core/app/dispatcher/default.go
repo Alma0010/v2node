@@ -298,7 +298,7 @@ func (*DefaultDispatcher) Start() error {
 // Close implements common.Closable.
 func (*DefaultDispatcher) Close() error { return nil }
 
-func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *transport.Link, *limiter.Limiter, error) {
+func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *transport.Link, *limiter.Lease, error) {
 	opt := pipe.OptionsFromContext(ctx)
 	uplinkReader, uplinkWriter := pipe.New(opt...)
 	downlinkReader, downlinkWriter := pipe.New(opt...)
@@ -319,6 +319,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 		user = sessionInbound.User
 	}
 
+	var lease *limiter.Lease
 	var limit *limiter.Limiter
 	var err error
 	if user != nil && len(user.Email) > 0 {
@@ -332,7 +333,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 			return nil, nil, nil, errors.New("get limiter ", sessionInbound.Tag, " error: ", err)
 		}
 		// Speed Limit and Device Limit
-		w, reject, device := limit.CheckDevice(user.Email,
+		w, reject, device, stream := limit.OpenDevice(user.Email,
 			sessionInbound.Source.Address.IP().String(),
 			sessionInbound.Source.Network == net.Network_TCP)
 		if reject {
@@ -343,6 +344,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 			common.Interrupt(inboundLink.Reader)
 			return nil, nil, nil, errors.New("Limited ", user.Email, " by conn or ip")
 		}
+		lease = stream
 		lmloaded, ok := d.LinkManagers.Load(user.Email)
 		if !ok {
 			lmloaded, _ = d.LinkManagers.LoadOrStore(user.Email, &LinkManager{
@@ -355,6 +357,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 			manager: lm,
 		}
 		if !lm.AddLink(managedWriter, outboundLink.Reader) {
+			lease.Release()
 			common.Close(outboundLink.Writer)
 			common.Close(inboundLink.Writer)
 			common.Interrupt(outboundLink.Reader)
@@ -386,7 +389,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 		}
 	}
 
-	return inboundLink, outboundLink, limit, nil
+	return inboundLink, outboundLink, lease, nil
 }
 
 func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResult, request session.SniffingRequest, destination net.Destination) bool {
@@ -445,16 +448,17 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 		ctx = session.ContextWithContent(ctx, content)
 	}
 	sniffingRequest := content.SniffingRequest
-	inbound, outbound, _, err := d.getLink(ctx)
+	inbound, outbound, lease, err := d.getLink(ctx)
 	if err != nil {
 		return nil, err
 	}
 	capture := d.newProbeCapture(ctx, destination)
 	if !sniffingRequest.Enabled {
 		d.observeProbe(ctx, destination, "", false, capture)
-		go d.routedDispatch(ctx, outbound, destination)
+		go func() { defer lease.Release(); d.routedDispatch(ctx, outbound, destination) }()
 	} else {
 		go func() {
+			defer lease.Release()
 			cReader := &cachedReader{
 				reader: outbound.Reader.(*pipe.Reader),
 			}
@@ -533,7 +537,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 			return errors.New("get limiter ", sessionInbound.Tag, " error: ", err)
 		}
 		// Speed Limit and Device Limit
-		w, reject, device := limit.CheckDevice(user.Email,
+		w, reject, device, stream := limit.OpenDevice(user.Email,
 			sessionInbound.Source.Address.IP().String(),
 			sessionInbound.Source.Network == net.Network_TCP)
 		if reject {
@@ -542,6 +546,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 			common.Interrupt(outbound.Reader)
 			return errors.New("Limited ", user.Email, " by conn or ip")
 		}
+		defer stream.Release()
 		lmloaded, ok := d.LinkManagers.Load(user.Email)
 		if !ok {
 			lmloaded, _ = d.LinkManagers.LoadOrStore(user.Email, &LinkManager{

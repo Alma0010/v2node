@@ -22,6 +22,7 @@ func Init() {
 type onlineShard struct {
 	sync.Mutex
 	current, previous map[string]map[string]int
+	open              map[leaseKey]*Lease
 	active            map[*DeviceTraffic]struct{}
 }
 
@@ -171,8 +172,42 @@ func (l *Limiter) CheckLimit(taguuid string, ip string, noUDPsource bool) (Dynam
 	return w, rejected
 }
 
+// A Lease is shared by concurrent streams from the same account and IP.
+// Each successful OpenDevice call owns one release, including on dispatch errors.
+type leaseKey struct {
+	tag, ip    string
+	uid        int
+	generation *byte
+}
+type Lease struct {
+	leaseKey
+	sh   *onlineShard
+	refs int
+}
+
+func (s *Lease) Release() {
+	if s == nil {
+		return
+	}
+	s.sh.Lock()
+	s.refs--
+	if s.refs == 0 {
+		delete(s.sh.open, s.leaseKey)
+	}
+	s.sh.Unlock()
+}
+
+func (l *Limiter) OpenDevice(tag, ip string, tcp bool) (*rate.DynamicBucket, bool, *DeviceTraffic, *Lease) {
+	var lease *Lease
+	w, reject, m := l.checkDevice(tag, ip, tcp, &lease)
+	return w, reject, m, lease
+}
+
 // CheckDevice also returns a traffic meter when the node filters online IPs.
 func (l *Limiter) CheckDevice(taguuid, ip string, noUDPsource bool) (bucket *rate.DynamicBucket, rejected bool, meter *DeviceTraffic) {
+	return l.checkDevice(taguuid, ip, noUDPsource, nil)
+}
+func (l *Limiter) checkDevice(taguuid, ip string, noUDPsource bool, lease **Lease) (bucket *rate.DynamicBucket, rejected bool, meter *DeviceTraffic) {
 	// check if ipv4 mapped ipv6
 	ip = strings.TrimPrefix(ip, "::ffff:")
 
@@ -197,7 +232,7 @@ func (l *Limiter) CheckDevice(taguuid, ip string, noUDPsource bool) (bucket *rat
 		return nil, true, nil
 	}
 	if noUDPsource || l.Nodetype == "hysteria2" || l.Nodetype == "tuic" {
-		if !l.admit(taguuid, uid, ip, deviceLimit, generation) {
+		if !l.admit(taguuid, uid, ip, deviceLimit, generation, lease) {
 			return nil, true, nil
 		}
 		if l.minimum > 0 {
@@ -219,17 +254,15 @@ func (l *Limiter) CheckDevice(taguuid, ip string, noUDPsource bool) (bucket *rat
 	}
 }
 
-func (l *Limiter) admit(tag string, uid int, ip string, limit int, generation *byte) bool {
+func (l *Limiter) admit(tag string, uid int, ip string, limit int, generation *byte, lease **Lease) bool {
 	sh := &l.online[uint(uid)%uint(len(l.online))]
 	sh.Lock()
 	defer sh.Unlock()
 	if v, ok := l.UserLimitInfo.Load(tag); !ok || v.(*UserLimitInfo).generation != generation {
 		return false
 	}
-	if id, ok := sh.current[tag][ip]; ok && id == uid {
-		return true
-	}
-	if id, ok := sh.previous[tag][ip]; limit > 0 && (!ok || id != uid) {
+	current, seen := sh.current[tag][ip]
+	if id, ok := sh.previous[tag][ip]; limit > 0 && (!seen || current != uid) && (!ok || id != uid) {
 		l.aliveMu.RLock()
 		count := l.aliveList[uid]
 		l.aliveMu.RUnlock()
@@ -244,6 +277,19 @@ func (l *Limiter) admit(tag string, uid int, ip string, limit int, generation *b
 		sh.current[tag] = make(map[string]int)
 	}
 	sh.current[tag][ip] = uid
+	if lease != nil && l.minimum == 0 {
+		if sh.open == nil {
+			sh.open = make(map[leaseKey]*Lease)
+		}
+		key := leaseKey{tag, ip, uid, generation}
+		s := sh.open[key]
+		if s == nil {
+			s = &Lease{leaseKey: key, sh: sh}
+			sh.open[key] = s
+		}
+		s.refs++
+		*lease = s
+	}
 	return true
 }
 
@@ -318,6 +364,18 @@ func (l *Limiter) GetOnlineDevice() (*[]panel.OnlineUser, error) {
 				}
 			}
 			continue
+		}
+		for s := range sh.open {
+			if v, ok := l.UserLimitInfo.Load(s.tag); !ok || v.(*UserLimitInfo).generation != s.generation {
+				continue
+			}
+			if sh.previous == nil {
+				sh.previous = make(map[string]map[string]int)
+			}
+			if sh.previous[s.tag] == nil {
+				sh.previous[s.tag] = make(map[string]int)
+			}
+			sh.previous[s.tag][s.ip] = s.uid
 		}
 		for _, ips := range sh.previous {
 			for ip, uid := range ips {

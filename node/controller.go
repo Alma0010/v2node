@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
@@ -24,7 +25,8 @@ type Controller struct {
 	tag                     string
 	limiter                 *limiter.Limiter
 	userList                []panel.UserInfo
-	aliveMap                map[int]int
+	lastAlive               time.Time
+	reported                map[int]time.Time
 	conf                    *conf.NodeConfig
 	info                    *panel.NodeInfo
 	nodeInfoMonitorPeriodic *task.Task
@@ -79,9 +81,11 @@ func (c *Controller) Start(x *core.V2Core) (startErr error) {
 		return fmt.Errorf("get user list error: no initial user snapshot")
 	}
 	c.userList = userUpdate.Users
-	c.aliveMap, err = c.apiClient.GetUserAlive(context.Background())
+	alive, err := c.apiClient.GetUserAlive(context.Background())
 	if err != nil {
-		return fmt.Errorf("failed to get user alive list: %s", err)
+		log.WithField("tag", node.Tag).Warn("Starting without device counts, retrying on next poll")
+	} else {
+		c.lastAlive = time.Now()
 	}
 	c.tag = node.Tag
 	cacheDir := c.conf.TrafficCacheDir
@@ -111,7 +115,7 @@ func (c *Controller) Start(x *core.V2Core) (startErr error) {
 	if cfg := c.info.Common.BaseConfig; cfg != nil {
 		minimum = cfg.DeviceOnlineMinTraffic
 	}
-	l := limiter.AddLimiter(c.info.Type, c.tag, c.userList, c.aliveMap, minimum)
+	l := limiter.AddLimiter(c.info.Type, c.tag, c.userList, alive, minimum)
 	c.limiter = l
 	if node.Security == panel.Tls {
 		err = c.requestCert()
