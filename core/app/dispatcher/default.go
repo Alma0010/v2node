@@ -49,7 +49,11 @@ func (r *cachedReader) Cache(b *buf.Buffer, deadline time.Duration) error {
 	}
 	r.Lock()
 	if !mb.IsEmpty() {
-		r.cache, _ = buf.MergeMulti(r.cache, mb)
+		if r.cache == nil {
+			r.cache = mb
+		} else {
+			r.cache, _ = buf.MergeMulti(r.cache, mb)
+		}
 	}
 	b.Clear()
 	rawBytes := b.Extend(min(r.cache.Len(), b.Cap()))
@@ -197,17 +201,25 @@ func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.De
 	if inbound == nil || inbound.User == nil || inbound.Source.Address == nil || destination.Address == nil {
 		return
 	}
-	if observer, ok := d.EvidenceObservers.Load(inbound.Tag); ok {
-		observer.(EvidenceObserver)(inbound.User.Email, probeAddress(inbound.Source.Address), uint16(inbound.Source.Port),
-			probeAddress(destination.Address), sniffed, destination.Network.SystemString(), uint16(destination.Port), time.Now())
-	}
+	evidence, hasEvidence := d.EvidenceObservers.Load(inbound.Tag)
 	observer, ok := d.ProbeObservers.Load(inbound.Tag)
-	if !ok {
+	if !hasEvidence && !ok {
 		return
 	}
 	requested := probeAddress(destination.Address)
 	port := uint16(destination.Port)
-	selected := probeaudit.Selected(requested, sniffed, port)
+	var source string
+	if hasEvidence {
+		source = probeAddress(inbound.Source.Address)
+		evidence.(EvidenceObserver)(inbound.User.Email, source, uint16(inbound.Source.Port), requested, sniffed, destination.Network.SystemString(), port, time.Now())
+	}
+	if !ok {
+		return
+	}
+	selected := false
+	if capture == nil {
+		selected = probeaudit.Selected(requested, sniffed, port)
+	}
 	meta := probeaudit.Metadata{ClientName: "unknown"}
 	if capture != nil {
 		host, _ := capture.policy.Target(requested, sniffed, port)
@@ -249,8 +261,11 @@ func (d *DefaultDispatcher) observeProbe(ctx context.Context, destination net.De
 	if !selected && ((meta.ClientName != "absent" && !meta.TripleMatch() && len(meta.MatchedRules) == 0) || meta.TLSConnectionID == "" || meta.TLSHelloHash == "") {
 		return
 	}
+	if !hasEvidence {
+		source = probeAddress(inbound.Source.Address)
+	}
 	observer.(ProbeObserver)(
-		inbound.User.Email, probeAddress(inbound.Source.Address), requested, sniffed,
+		inbound.User.Email, source, requested, sniffed,
 		destination.Network.SystemString(), port, time.Now(), meta)
 }
 
@@ -501,6 +516,13 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 	return inbound, nil
 }
 
+func timedReader(r buf.Reader) buf.TimeoutReader {
+	if timed, ok := r.(buf.TimeoutReader); ok {
+		return timed
+	}
+	return &buf.TimeoutWrapperReader{Reader: r}
+}
+
 // DispatchLink implements routing.Dispatcher.
 func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.Destination, outbound *transport.Link) error {
 	if !destination.IsValid() {
@@ -572,7 +594,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 		ts := t.GetCounter(user.Email)
 		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter, Device: device}
 		outbound.Reader = &CounterReader{
-			Reader:  &buf.TimeoutWrapperReader{Reader: outbound.Reader},
+			Reader:  timedReader(outbound.Reader),
 			Counter: &ts.UpCounter, Device: device,
 		}
 		if !lm.AddLink(managedWriter, outbound.Reader) {

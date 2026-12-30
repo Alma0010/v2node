@@ -83,11 +83,13 @@ func (c *Collector) Resume(at time.Time) {
 
 // validHost accepts an IP literal or a DNS name, never a URL, path or payload.
 func validHost(value string) (string, bool) {
-	if addr, err := netip.ParseAddr(value); err == nil {
-		if addr.Zone() != "" {
-			return "", false
+	if len(value) > 0 && ((value[0] >= '0' && value[0] <= '9') || strings.IndexByte(value, ':') >= 0) {
+		if addr, err := netip.ParseAddr(value); err == nil {
+			if addr.Zone() != "" {
+				return "", false
+			}
+			return addr.Unmap().String(), true
 		}
-		return addr.Unmap().String(), true
 	}
 	value = strings.TrimSuffix(value, ".")
 	if len(value) == 0 || len(value) > 253 {
@@ -153,23 +155,23 @@ func (c *Collector) Take(limit int) []Record {
 	if limit <= 0 {
 		return nil
 	}
-	if int64(limit) > c.limit {
-		limit = int(c.limit)
-	}
 	if len(c.pending) > 0 {
 		return append([]Record(nil), c.pending...)
 	}
-	records := make([]Record, 0, limit)
-	for len(records) < limit {
-		select {
-		case record := <-c.queue:
-			records = append(records, record)
-		default:
-			c.pending = records
-			return append([]Record(nil), c.pending...)
-		}
+	// Only the reporting worker drains the queue. New arrivals can wait
+	// for the next batch, while retries above keep their original size.
+	limit = min(limit, len(c.queue))
+	if limit == 0 {
+		return nil
 	}
-	c.pending = records
+	if cap(c.pending) < limit {
+		c.pending = make([]Record, limit)
+	} else {
+		c.pending = c.pending[:limit]
+	}
+	for i := range c.pending {
+		c.pending[i] = <-c.queue
+	}
 	return append([]Record(nil), c.pending...)
 }
 
@@ -183,7 +185,7 @@ func (c *Collector) Acknowledge(records []Record) error {
 		}
 	}
 	clear(c.pending)
-	c.pending = nil
+	c.pending = c.pending[:0]
 	c.inflight.Add(-int64(len(records)))
 	return nil
 }

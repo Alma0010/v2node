@@ -19,9 +19,57 @@ func Init() {
 	limiter = map[string]*Limiter{}
 }
 
+// Most accounts use one address per interval. Allocate a secondary map
+// only when the same account connects from additional addresses.
+type onlineSources struct {
+	first string
+	uid   int
+	more  map[string]int
+}
+
+type onlineWindow map[string]onlineSources
+
+func (w onlineWindow) has(tag, ip string, uid int) bool {
+	s, ok := w[tag]
+	if !ok {
+		return false
+	}
+	if s.first == ip {
+		return s.uid == uid
+	}
+	id, ok := s.more[ip]
+	return ok && id == uid
+}
+
+func (w *onlineWindow) put(tag, ip string, uid int) {
+	if *w == nil {
+		*w = make(onlineWindow)
+	}
+	s, ok := (*w)[tag]
+	if !ok || s.first == ip {
+		s.first, s.uid = ip, uid
+		(*w)[tag] = s
+		return
+	}
+	if s.more == nil {
+		s.more = make(map[string]int)
+		(*w)[tag] = s
+	}
+	s.more[ip] = uid
+}
+
+// Rotate under the shard lock. Drop oversized windows after a traffic spike.
+func (w onlineWindow) reset() onlineWindow {
+	if len(w) > 512 {
+		return nil
+	}
+	clear(w)
+	return w
+}
+
 type onlineShard struct {
 	sync.Mutex
-	current, previous map[string]map[string]int
+	current, previous onlineWindow
 	open              map[leaseKey]*Lease
 	active            map[*DeviceTraffic]struct{}
 }
@@ -58,7 +106,7 @@ func AddLimiter(nodetype string, tag string, users []panel.UserInfo, aliveList m
 	if len(onlineMinKB) > 0 && onlineMinKB[0] > 0 {
 		l.minimum = int64(onlineMinKB[0]) * 1000
 	}
-	uuidmap := make(map[string]int)
+	uuidmap := make(map[string]int, len(users))
 	for i := range users {
 		uuidmap[users[i].Uuid] = users[i].Id
 		userLimit := &UserLimitInfo{generation: new(byte)}
@@ -97,37 +145,38 @@ func DeleteLimiter(tag string) {
 
 func (l *Limiter) UpdateUser(tag string, added []panel.UserInfo, deleted []panel.UserInfo, modified []panel.UserInfo) {
 	for i := range deleted {
-		l.UserLimitInfo.Delete(format.UserTag(tag, deleted[i].Uuid))
+		key := format.UserTag(tag, deleted[i].Uuid)
+		l.UserLimitInfo.Delete(key)
 		sh := &l.online[uint(deleted[i].Id)%uint(len(l.online))]
 		sh.Lock()
-		key := format.UserTag(tag, deleted[i].Uuid)
 		delete(sh.current, key)
 		delete(sh.previous, key)
 		sh.Unlock()
-		l.SpeedLimiter.Delete(format.UserTag(tag, deleted[i].Uuid))
+		l.SpeedLimiter.Delete(key)
 		delete(l.UUIDtoUID, deleted[i].Uuid)
 		l.aliveMu.Lock()
 		delete(l.aliveList, deleted[i].Id)
 		l.aliveMu.Unlock()
 	}
 	for i := range modified {
-		if v, ok := l.UserLimitInfo.Load(format.UserTag(tag, modified[i].Uuid)); ok {
+		key := format.UserTag(tag, modified[i].Uuid)
+		if v, ok := l.UserLimitInfo.Load(key); ok {
 			u := *v.(*UserLimitInfo)
 			u.SpeedLimit = modified[i].SpeedLimit
 			u.DeviceLimit = modified[i].DeviceLimit
-			l.UserLimitInfo.CompareAndSwap(format.UserTag(tag, modified[i].Uuid), v, &u)
+			l.UserLimitInfo.CompareAndSwap(key, v, &u)
 		}
 		limit := int64(determineSpeedLimit(l.SpeedLimit, modified[i].SpeedLimit)) * 1000000 / 8
 		if limit > 0 {
-			if v, ok := l.SpeedLimiter.Load(format.UserTag(tag, modified[i].Uuid)); ok {
+			if v, ok := l.SpeedLimiter.Load(key); ok {
 				d := v.(*rate.DynamicBucket)
 				d.Update(limit)
 			} else {
 				d := rate.NewDynamicBucket(limit)
-				l.SpeedLimiter.Store(format.UserTag(tag, modified[i].Uuid), d)
+				l.SpeedLimiter.Store(key, d)
 			}
 		} else {
-			l.SpeedLimiter.Delete(format.UserTag(tag, modified[i].Uuid))
+			l.SpeedLimiter.Delete(key)
 		}
 	}
 	for i := range added {
@@ -246,8 +295,8 @@ func (l *Limiter) checkDevice(taguuid, ip string, noUDPsource bool, lease **Leas
 			return v.(*rate.DynamicBucket), false, meter
 		} else {
 			d := rate.NewDynamicBucket(limit)
-			l.SpeedLimiter.Store(taguuid, d)
-			return d, false, meter
+			actual, _ := l.SpeedLimiter.LoadOrStore(taguuid, d)
+			return actual.(*rate.DynamicBucket), false, meter
 		}
 	} else {
 		return nil, false, meter
@@ -261,22 +310,17 @@ func (l *Limiter) admit(tag string, uid int, ip string, limit int, generation *b
 	if v, ok := l.UserLimitInfo.Load(tag); !ok || v.(*UserLimitInfo).generation != generation {
 		return false
 	}
-	current, seen := sh.current[tag][ip]
-	if id, ok := sh.previous[tag][ip]; limit > 0 && (!seen || current != uid) && (!ok || id != uid) {
-		l.aliveMu.RLock()
-		count := l.aliveList[uid]
-		l.aliveMu.RUnlock()
-		if count >= limit {
-			return false
+	if !sh.current.has(tag, ip, uid) {
+		if limit > 0 && !sh.previous.has(tag, ip, uid) {
+			l.aliveMu.RLock()
+			count := l.aliveList[uid]
+			l.aliveMu.RUnlock()
+			if count >= limit {
+				return false
+			}
 		}
+		sh.current.put(tag, ip, uid)
 	}
-	if sh.current == nil {
-		sh.current = make(map[string]map[string]int)
-	}
-	if sh.current[tag] == nil {
-		sh.current[tag] = make(map[string]int)
-	}
-	sh.current[tag][ip] = uid
 	if lease != nil && l.minimum == 0 {
 		if sh.open == nil {
 			sh.open = make(map[leaseKey]*Lease)
@@ -335,28 +379,26 @@ func (l *Limiter) GetOnlineDevice() (*[]panel.OnlineUser, error) {
 		sh := &l.online[i]
 		sh.Lock()
 		// Rotate both generations under one lock so reconnects see a complete snapshot.
-		sh.previous, sh.current = sh.current, nil
+		sh.previous, sh.current = sh.current, sh.previous.reset()
 		if l.minimum > 0 {
 			type source struct {
 				uid int
 				ip  string
 			}
-			totals := make(map[source]int64)
+			totals := make(map[source]int64, min(len(sh.active), len(sh.previous)))
 			for m := range sh.active {
 				n := m.bytes.Swap(-1)
 				if v, ok := l.UserLimitInfo.Load(m.tag); !ok || v.(*UserLimitInfo).generation != m.generation {
 					continue
 				}
 				totals[source{m.uid, m.ip}] += n
-				if sh.previous[m.tag] == nil {
-					if sh.previous == nil {
-						sh.previous = make(map[string]map[string]int)
-					}
-					sh.previous[m.tag] = make(map[string]int)
-				}
-				sh.previous[m.tag][m.ip] = m.uid
+				sh.previous.put(m.tag, m.ip, m.uid)
 			}
-			sh.active = nil
+			if len(sh.active) > 512 {
+				sh.active = nil
+			} else {
+				clear(sh.active)
+			}
 			sh.Unlock()
 			for k, n := range totals {
 				if n >= l.minimum {
@@ -369,16 +411,11 @@ func (l *Limiter) GetOnlineDevice() (*[]panel.OnlineUser, error) {
 			if v, ok := l.UserLimitInfo.Load(s.tag); !ok || v.(*UserLimitInfo).generation != s.generation {
 				continue
 			}
-			if sh.previous == nil {
-				sh.previous = make(map[string]map[string]int)
-			}
-			if sh.previous[s.tag] == nil {
-				sh.previous[s.tag] = make(map[string]int)
-			}
-			sh.previous[s.tag][s.ip] = s.uid
+			sh.previous.put(s.tag, s.ip, s.uid)
 		}
 		for _, ips := range sh.previous {
-			for ip, uid := range ips {
+			users = append(users, panel.OnlineUser{UID: ips.uid, IP: ips.first})
+			for ip, uid := range ips.more {
 				users = append(users, panel.OnlineUser{UID: uid, IP: ip})
 			}
 		}
